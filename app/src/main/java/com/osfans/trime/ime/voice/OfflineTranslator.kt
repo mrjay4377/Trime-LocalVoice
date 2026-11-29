@@ -77,8 +77,17 @@ object OfflineTranslator {
         }
     }
 
-    /** 设置页显示当前方向需要的语向包（按中文输入估算）。 */
-    fun pairsFor(direction: String): List<LanguagePair> = chain(direction, true).pairs
+    /**
+     * 设置页显示/下载当前方向需要的语向包。
+     * auto 方向会根据实际输入内容动态选 zh→en 或 en→zh，因此两个方向都要准备，
+     * 否则「选中英文想译中文」时 en→zh 包缺失，翻译直接返回 null（看似没反应）。
+     */
+    fun pairsFor(direction: String): List<LanguagePair> =
+        if (direction == "auto") {
+            listOf(LanguagePair(SRC_ZH, PIVOT), LanguagePair(PIVOT, SRC_ZH))
+        } else {
+            chain(direction, true).pairs
+        }
 
     fun isChinese(text: String): Boolean {
         if (text.isEmpty()) return true

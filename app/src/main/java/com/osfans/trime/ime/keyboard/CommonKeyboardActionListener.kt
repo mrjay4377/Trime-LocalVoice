@@ -5,6 +5,7 @@
 
 package com.osfans.trime.ime.keyboard
 
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Intent
 import android.os.SystemClock
@@ -31,6 +32,7 @@ import com.osfans.trime.handwriting.HandwritingSettings
 import com.osfans.trime.ime.handwriting.HandwritingWindow
 import com.osfans.trime.ime.voice.LocalVoiceController
 import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.OfflineTranslator
 import com.osfans.trime.ime.switches.SwitchOptionWindow
 import com.osfans.trime.ime.symbol.LiquidWindow
 import com.osfans.trime.ime.window.BoardWindowManager
@@ -343,8 +345,10 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                     "select_candidate" -> handleSelectCandidate(arg)
                     "switch_hide_key_symbol" -> switchHideKeySymbol()
                     "switch_hide_key_hint" -> switchHideKeyHint()
-                    else -> handleIntentAction(action.command, arg)
-                }
+                    // 选中文本翻译（离线）：入口在「更多」菜单格子，见 SwitchOptionWindow；
+                    // 开关在设置页「本地语音识别 → 选中文本翻译（离线）」，独立于语音翻译。
+                    "translate_selected_text" -> translateSelectedText()
+                    else -> handleIntentAction(action.command, arg)                }
             }
 
             private fun handleLiquidKeyboard(arg: String) {
@@ -592,6 +596,110 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
 
                     i += value.length
                 }
+            }
+        }
+    }
+
+    /**
+     * 选中文本离线翻译（不需语音）：
+     * 取目标编辑框里选中的文字（[TrimeInputMethodService.getActiveText] 的 type 3）→
+     * 调 [OfflineTranslator.translate] 整段翻译 → 用译文替换原选区上屏。
+     * 全程本地：除首次下载语言包需联网外，翻译不联网；语言包缺失 / 引擎不可用时
+     * 不改动原文并提示，绝不让翻译失败吃掉用户已选中的内容。
+     *
+     * 供「更多」菜单格子（[SwitchOptionWindow] 的
+     * [com.osfans.trime.ime.switches.SwitchOptionEntry.Static.Type.TranslateSelection]）直接调用；
+     * 也可在主题里用 `command: translate_selected_text` 触发（见 [listener] 的 [handleFunctionCommand]）。
+     */
+    fun translateSelectedText() {
+        if (!LocalVoiceSettings.isTextTranslateEnabled(service)) {
+            service.toast(
+                "选中文本翻译已在设置里关闭（设置 → 本地语音识别 → 选中文本翻译）",
+                Toast.LENGTH_SHORT,
+            )
+            return
+        }
+        if (!OfflineTranslator.isAvailable()) {
+            service.toast("当前设备不支持离线翻译（需 Android 9+ / arm64）", Toast.LENGTH_SHORT)
+            return
+        }
+        // 严格取「当前选区」：getActiveText(3) 在无选区时会 fallback 到光标前文/上次提交，
+        // 导致翻译错内容；这里必须只用 getSelectedText。
+        val selected = service.currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        val direction = LocalVoiceSettings.textTranslateDirection(service)
+        val chain = OfflineTranslator.chain(direction, OfflineTranslator.isChinese(selected))
+        service.lifecycleScope.launch {
+            // 分步诊断：先查语言包是否真的就绪（en→zh-Hans 等），把结果直接显示出来，
+            // 避免只弹「翻译未就绪」让用户不知道是没下载、没选中还是引擎出错。
+            val missing = mutableListOf<String>()
+            for (pair in chain.pairs) {
+                if (OfflineTranslator.installed(service, pair) == null) {
+                    missing += "${pair.source}→${pair.target}"
+                }
+            }
+            if (selected.isEmpty()) {
+                showTranslateDiagnostic(
+                    "取不到选中文本",
+                    "当前输入框没有可用的选区。\n" +
+                        "· 请长按文字后点「全选/选择」手动选中一段再试；\n" +
+                        "· 部分 App（如某些浏览器/微信）不允许输入法读取选区；\n" +
+                        "· 可先把文字复制到剪贴板再试（后续版本会增加剪贴板翻译）。\n\n" +
+                        "方向：${chain.label}\n语言包：${if (missing.isEmpty()) "已全部就绪" else "缺 ${missing.joinToString("、")}"}",
+                )
+                return@launch
+            }
+            if (missing.isNotEmpty()) {
+                showTranslateDiagnostic(
+                    "离线语言包未就绪",
+                    "方向：${chain.label}\n缺少：${missing.joinToString("、")}\n\n" +
+                        "请到 设置 → 本地语音识别 → 离线翻译语言包 →「下载/检查」。\n" +
+                        "每套约 50MB，首次需联网且下载较慢，请等提示「就绪」后再翻译。",
+                )
+                return@launch
+            }
+            service.toast("正在离线翻译…", Toast.LENGTH_SHORT)
+            val translated = runCatching {
+                OfflineTranslator.translate(service, selected, direction)
+            }.getOrNull()
+            if (translated.isNullOrBlank()) {
+                val err = runCatching { OfflineTranslator.installed(service, chain.pairs[0]) }.getOrNull()
+                showTranslateDiagnostic(
+                    "翻译返回空结果",
+                    "已选中「${selected.take(40)}${if (selected.length > 40) "…" else ""}」，" +
+                        "方向 ${chain.label}，语言包已就绪，但引擎返回空。\n\n" +
+                        "引擎模型状态：${err?.toString()?.take(60) ?: "未知"}\n" +
+                        "请确认选中的是 ${chain.pairs[0].source} 文本（英文→中文请选英文段落）。",
+                )
+                return@launch
+            }
+            replaceSelectionWithText(translated)
+            service.toast("已替换为译文：$translated", Toast.LENGTH_SHORT)
+        }
+    }
+
+    /** 用译文替换当前选区：beginBatchEdit + 删选区 + 写入译文，避免破坏光标后内容。 */
+    private fun replaceSelectionWithText(translated: String) {
+        val ic = service.currentInputConnection ?: return
+        ic.beginBatchEdit()
+        val selLen = ic.getSelectedText(0)?.length ?: 0
+        if (selLen > 0) {
+            ic.deleteSurroundingText(selLen, 0)
+        }
+        ic.commitText(translated, 1)
+        ic.endBatchEdit()
+    }
+
+    /** 在输入法窗口上弹一个可截图的诊断框，替代一闪而过的 toast。 */
+    private fun showTranslateDiagnostic(title: String, message: String) {
+        service.lifecycleScope.launch {
+            runCatching {
+                service.showDialog(
+                    AlertDialog.Builder(context)
+                        .setTitle(title)
+                        .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .create(),
+                )
             }
         }
     }

@@ -24,6 +24,7 @@ sealed class SwitchOptionEntry(
             OneHandWidth,
             FloatingKeyboard,
             Handwriting,
+            TranslateSelection,
         }
     }
 

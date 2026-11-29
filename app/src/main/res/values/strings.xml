@@ -262,6 +262,7 @@
     <!-- 本地离线语音识别设置 -->
     <string name="local_asr_settings">本地语音识别</string>
     <string name="handwriting_settings">手写输入</string>
+    <string name="translate_selected_text">翻译选中文本</string>
     <string name="local_asr_enabled">启用本地语音识别</string>
     <string name="local_asr_enabled_summary">长按空格说话，松手自动上屏；识别全程离线</string>
     <string name="local_asr_vendor">语音识别引擎</string>

@@ -89,6 +89,8 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     private var translatePreference: SwitchPreferenceCompat? = null
     private var translateDirectionPreference: ListPreference? = null
     private var translatePacksPreference: Preference? = null
+    private var textTranslatePreference: SwitchPreferenceCompat? = null
+    private var textTranslateDirectionPreference: ListPreference? = null
     private var unloadDelayPreference: ListPreference? = null
     private var hotwordsCustomPreference: Preference? = null
     private var correctionsPreference: Preference? = null
@@ -389,6 +391,38 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
 
             addPreference(
                 SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_TEXT_TRANSLATE
+                    title = "选中文本翻译（离线）"
+                    summary = "编辑器选中文本 → 点「更多」菜单里的「翻译选中文本」替换原文 · 不需语音"
+                    isIconSpaceReserved = false
+                    textTranslatePreference = this
+                    isChecked = LocalVoiceSettings.isTextTranslateEnabled(ctx)
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setTextTranslateEnabled(ctx, newValue as Boolean)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                ListPreference(ctx).apply {
+                    key = KEY_TEXT_TRANSLATE_DIRECTION
+                    title = "文本翻译方向"
+                    entries = OfflineTranslator.DIRECTION_LABELS
+                    entryValues = OfflineTranslator.DIRECTION_VALUES
+                    isIconSpaceReserved = false
+                    textTranslateDirectionPreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setTextTranslateDirection(ctx, newValue as String)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
                     key = KEY_POWER_SAVE
                     title = "省电模式"
                     summary = "流式单核推理 · 静音 10 秒自动结束录音 · 不缓存整段 PCM"
@@ -662,7 +696,12 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 .show()
             return
         }
-        val direction = LocalVoiceSettings.translateDirection(ctx)
+        val direction =
+            if (LocalVoiceSettings.isTextTranslateEnabled(ctx)) {
+                LocalVoiceSettings.textTranslateDirection(ctx)
+            } else {
+                LocalVoiceSettings.translateDirection(ctx)
+            }
         val pairs = OfflineTranslator.pairsFor(direction)
         val label = OfflineTranslator.chain(direction, true).label
         lifecycleScope.launch(Dispatchers.IO) {
@@ -1692,15 +1731,33 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             value = d
             summary = "当前：${OfflineTranslator.DIRECTION_LABELS[OfflineTranslator.DIRECTION_VALUES.indexOf(d).coerceAtLeast(0)]}"
         }
+        // 语言包项跟随「活动翻译方向」：文本翻译开关开启时按文本方向，否则按语音方向；
+        // 任一翻译开关开即显示，避免用户开了文本翻译却看不到语言包项。
+        val textTranslateOn = LocalVoiceSettings.isTextTranslateEnabled(ctx)
+        val packsVisible = translateOn || textTranslateOn
+        val activeDirection =
+            if (textTranslateOn) LocalVoiceSettings.textTranslateDirection(ctx)
+            else LocalVoiceSettings.translateDirection(ctx)
         translatePacksPreference?.apply {
-            isVisible = translateOn
+            isVisible = packsVisible
             summary =
                 if (!OfflineTranslator.isAvailable()) {
                     "当前设备不支持（需 Android 9+ / arm64）"
                 } else {
-                    val n = OfflineTranslator.pairsFor(LocalVoiceSettings.translateDirection(ctx)).size
+                    val n = OfflineTranslator.pairsFor(activeDirection).size
                     "当前方向需要 $n 套语言包"
                 }
+        }
+        // 选中文本翻译：独立于语音翻译开关，仅当 Foxlet 可用（Android 9+ / arm64）时显示。
+        textTranslatePreference?.apply {
+            isVisible = OfflineTranslator.isAvailable()
+            isChecked = textTranslateOn
+        }
+        textTranslateDirectionPreference?.apply {
+            isVisible = textTranslateOn && OfflineTranslator.isAvailable()
+            val d = LocalVoiceSettings.textTranslateDirection(ctx)
+            value = d
+            summary = "当前：${OfflineTranslator.DIRECTION_LABELS[OfflineTranslator.DIRECTION_VALUES.indexOf(d).coerceAtLeast(0)]}"
         }
         powerSavePreference?.isChecked = LocalVoiceSettings.isPowerSave(ctx)
         val keepAliveMinutes = LocalVoiceSettings.keepAliveMinutes(ctx, family)
@@ -1845,6 +1902,8 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_TRANSLATE = "lv_translate"
         const val KEY_TRANSLATE_DIRECTION = "lv_translate_direction"
         const val KEY_TRANSLATE_PACKS = "lv_translate_packs"
+        const val KEY_TEXT_TRANSLATE = "lv_text_translate"
+        const val KEY_TEXT_TRANSLATE_DIRECTION = "lv_text_translate_direction"
         const val KEY_SAVE_RECORDING = "lv_save_recording"
         const val KEY_USAGE = "lv_usage"
         const val KEY_CATEGORY_HOTWORDS = "lv_category_hotwords"

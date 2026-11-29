@@ -25,8 +25,11 @@ import com.osfans.trime.ime.broadcast.InputBroadcastReceiver
 import com.osfans.trime.ime.core.TrimeInputMethodService
 import com.osfans.trime.ime.dialog.EnabledSchemaPickerDialog
 import com.osfans.trime.ime.handwriting.HandwritingWindow
+import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
 import com.osfans.trime.ime.keyboard.KeyboardLayoutMode
 import com.osfans.trime.ime.keyboard.KeyboardLayoutState
+import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.OfflineTranslator
 import com.osfans.trime.ime.keyboard.KeyboardWindow
 import com.osfans.trime.ime.window.BoardWindow
 import com.osfans.trime.ime.window.BoardWindowManager
@@ -50,6 +53,7 @@ class SwitchOptionWindow(di: DI) :
     private val rime: RimeSession by instance()
     private val scope: ThemeScope by instance()
     private val theme: Theme get() = scope.theme
+    private val commonKeyboardActionListener: CommonKeyboardActionListener by instance()
 
     /** 每次打开/切换后重建，让两个布局入口的标签带上当前状态。 */
     private fun buildStaticEntries(): Array<SwitchOptionEntry> {
@@ -114,6 +118,18 @@ class SwitchOptionWindow(di: DI) :
                 handwritingLabel,
                 0,
                 SwitchOptionEntry.Static.Type.Handwriting,
+            )
+        }
+        // 选中文本翻译：仅当「本地语音识别 → 选中文本翻译（离线）」开关开启且引擎可用时显示。
+        // 点一下即用编辑器里选中的文字离线翻译并替换原文，不需语音；icon 传 0 用「译」字。
+        if (
+            OfflineTranslator.isAvailable() &&
+            LocalVoiceSettings.isTextTranslateEnabled(context)
+        ) {
+            entries += SwitchOptionEntry.Static(
+                context.getString(R.string.translate_selected_text),
+                0,
+                SwitchOptionEntry.Static.Type.TranslateSelection,
             )
         }
         // 单手模式下才出现「键盘宽度」三档，避免普通 / 悬浮模式的宫格被无用项占满。
@@ -301,6 +317,12 @@ class SwitchOptionWindow(di: DI) :
                             ).show()
                             refreshEntries()
                             returnToKeyboard()
+                        }
+
+                        SwitchOptionEntry.Static.Type.TranslateSelection -> {
+                            // 回到键盘再翻译，让用户看到选区被替换的效果。
+                            returnToKeyboard()
+                            commonKeyboardActionListener.translateSelectedText()
                         }
                     }
 

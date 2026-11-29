@@ -224,6 +224,28 @@ object LocalVoiceSettings {
         "auto", "zh_en", "en_zh", "zh_ja", "zh_ko", "zh_fr", "zh_de", "zh_es", "zh_ru",
     )
 
+    /**
+     * 「选中文本翻译」总开关：编辑器里选中一段文字 → 点「更多」菜单里的「翻译选中文本」
+     * 即用 Foxlet 离线翻译整段并替换原文，全程不需语音参与。默认关闭，与「语音输入后翻译」
+     * （[isTranslateEnabled]）相互独立，互不影响。
+     */
+    fun isTextTranslateEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("text_translate_enabled", false)
+
+    fun setTextTranslateEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("text_translate_enabled", value).apply()
+
+    /** 文本翻译方向，独立于语音翻译方向；默认 auto（中文 ⇄ 英文，按 isChinese 判定）。 */
+    fun textTranslateDirection(context: Context): String {
+        val saved = prefs(context).getString("text_translate_direction", "auto") ?: "auto"
+        return if (saved in TRANSLATE_DIRECTIONS) saved else "auto"
+    }
+
+    fun setTextTranslateDirection(context: Context, value: String) =
+        prefs(context).edit()
+            .putString("text_translate_direction", if (value in TRANSLATE_DIRECTIONS) value else "auto")
+            .apply()
+
     // ---- 热词 / 上下文提示（全部本地处理，不联网） ----
 
     /** 总开关：把自定义热词与光标前文字提供给 ASR（Rime 用户词库功能已移除）。 */
