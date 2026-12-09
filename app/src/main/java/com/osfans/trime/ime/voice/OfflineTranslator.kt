@@ -140,8 +140,19 @@ object OfflineTranslator {
                 } else {
                     f.translator.translatePivot(text, models[0], models[1])
                 }
-            result.takeIf { it.isNotBlank() }
+            restoreDecimalPeriod(result).takeIf { it.isNotBlank() }
         }.onFailure { Timber.w(it, "foxlet translate failed") }.getOrNull()
+
+    /**
+     * 英译汉时 Foxlet/Marian 会把小数、版本号里的半角句点也归一化成中文句号
+     * （"1.5" → "1。5"、"2.0.1" → "2。0。1"）。中文里数字与数字之间不会出现句号，
+     * 因此只还原「数字。数字」这一处为半角句点；句子正常收尾的中文句号保持不动。
+     * 放在翻译出口做，语音翻译与选中文本翻译两条链路同时受益。
+     */
+    private val DECIMAL_PERIOD = Regex("(?<=\\d)。(?=\\d)")
+
+    private fun restoreDecimalPeriod(text: String): String =
+        DECIMAL_PERIOD.replace(text, ".")
 
     suspend fun shutdown() {
         clientMutex.withLock {

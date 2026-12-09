@@ -28,6 +28,32 @@ object LocalVoiceSettings {
         prefs(context).edit().putBoolean("space_voice", value).apply()
 
     /**
+     * 长按空格「锁定语音」（默认关）：开启后长按空格开始录音，松手不结束，
+     * 检测到连续静音（[spaceVoiceLockSilenceMs]）自动判定说完并上屏，也可再按一次空格主动结束。
+     * 仅在 [isSpaceVoiceOn] 开启时生效。
+     */
+    fun isSpaceVoiceLockOn(context: Context): Boolean =
+        prefs(context).getBoolean("space_voice_lock", false)
+
+    fun setSpaceVoiceLockOn(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("space_voice_lock", value).apply()
+
+    /** 锁定语音判定「说完」的静音时长（毫秒）范围与默认值。 */
+    const val MIN_LOCK_SILENCE_MS = 800
+    const val MAX_LOCK_SILENCE_MS = 5000
+    const val DEFAULT_LOCK_SILENCE_MS = 1500
+
+    /** 锁定语音判定「说完」的静音时长（毫秒，默认 1500，范围 800–5000）。 */
+    fun spaceVoiceLockSilenceMs(context: Context): Int =
+        prefs(context).getInt("space_voice_lock_silence_ms", DEFAULT_LOCK_SILENCE_MS)
+            .coerceIn(MIN_LOCK_SILENCE_MS, MAX_LOCK_SILENCE_MS)
+
+    fun setSpaceVoiceLockSilenceMs(context: Context, value: Int) =
+        prefs(context).edit()
+            .putInt("space_voice_lock_silence_ms", value.coerceIn(MIN_LOCK_SILENCE_MS, MAX_LOCK_SILENCE_MS))
+            .apply()
+
+    /**
      * 模型存放位置：true = 优先放在使用者资料夹（需「所有文件访问权限」，native 才能 fopen 读取）；
      * false = 强制应用私有目录。默认开，满足条件时自动生效，未授权或未选资料夹时自动回退私有目录。
      */
@@ -105,6 +131,53 @@ object LocalVoiceSettings {
         // 线程数变化会让识别器缓存指纹失效，必须重建，否则省电开关看起来没生效。
         notifyConfigChanged()
     }
+
+    /**
+     * 句末自动补标点（默认开）：流式模型词表普遍没有标点 token，定稿时按语义补一个
+     * 句末标点（中文 ？/。/，英文 ?/.）。只补句末、不生成句中逗号；末尾已有标点不重复。
+     * 关闭后完全不追加，供自带标点的模型或聊天短句使用。纯文本层，切换不需重建识别器。
+     */
+    fun isEndPunctuationEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("end_punctuation", true)
+
+    fun setEndPunctuationEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("end_punctuation", value).apply()
+
+    /**
+     * 神经自动标点（默认关）：用 CT-Transformer 标点模型在定稿时补全句中与句末标点，
+     * 比启发式更符合书面表达（能生成句中逗号、按语境选 ？/。）。需先下载标点模型
+     * （[PunctuationModels]），模型未就绪时自动回退启发式句末补标点，不影响可用性。
+     * 切换只改文本后处理路径，不需重建识别器。
+     */
+    fun isNeuralPunctuationEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("neural_punctuation", false)
+
+    fun setNeuralPunctuationEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("neural_punctuation", value).apply()
+
+    /**
+     * 流式 + 后备复核（默认关，只在流式家族生效）：
+     * 流式仍逐字预览；松手拿到流式定稿后，再用另一套离线引擎对同一段录音整段复核，
+     * 以复核结果作为最终上屏文本（补标点、修正流式词表缺字）。
+     * 后备模型缺失、加载/识别失败或超时都会自动保留流式结果，不影响可用性。
+     * 开启后本次会话会缓存整段 PCM，直到识别结束才释放。
+     */
+    fun isStreamBackupEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("stream_backup", false)
+
+    fun setStreamBackupEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("stream_backup", value).apply()
+
+    /** 后备引擎家族：auto = 自动选已安装的离线模型（优先 SenseVoice）。 */
+    fun streamBackupFamily(context: Context): String {
+        val saved = prefs(context).getString("stream_backup_family", "auto") ?: "auto"
+        return if (saved == "auto" || VoiceModels.family(saved) != null) saved else "auto"
+    }
+
+    fun setStreamBackupFamily(context: Context, value: String) =
+        prefs(context).edit()
+            .putString("stream_backup_family", if (value == "auto" || VoiceModels.family(value) != null) value else "auto")
+            .apply()
 
     /** 模型下载源：0 = 自动（官方 → 镜像），1 = 官方，2..4 = 镜像。 */
     fun downloadSource(context: Context): Int =

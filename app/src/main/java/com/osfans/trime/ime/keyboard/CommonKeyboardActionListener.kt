@@ -7,6 +7,7 @@ package com.osfans.trime.ime.keyboard
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ClipData
 import android.content.Intent
 import android.os.SystemClock
 import android.view.ContextThemeWrapper
@@ -18,6 +19,7 @@ import com.osfans.trime.core.KeyModifiers
 import com.osfans.trime.core.RimeApi
 import com.osfans.trime.core.RimeKeyEvent
 import com.osfans.trime.daemon.RimeSession
+import com.osfans.trime.daemon.launchDeploy
 import com.osfans.trime.daemon.launchOnReady
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.theme.ColorManager
@@ -84,6 +86,14 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
 
     /** 录音起点，用于给「无松手回调」的入口保留再次点击结束的兜底。 */
     private var voiceStartedAt = 0L
+
+    /** 锁定语音状态：请求中 + 首次松手忽略（长按那一下的 UP 不能立刻结束录音）。 */
+    private var voiceLockRequested = false
+    private var voiceLockIgnoreRelease = false
+
+    /** 仅在「锁定录音进行中（尚未进入识别）」时为 true，供 KeyView 吞掉结束用的空格短按。 */
+    private fun isVoiceLockActive(): Boolean =
+        voiceLockRequested && voiceController.isActive && !voiceController.isRecognizing
 
     private fun showDialog(dialog: suspend (RimeApi) -> Dialog) {
         rime.launchOnReady { api ->
@@ -152,8 +162,30 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                 }
             }
 
-            /** 松手结束录音并触发离线识别（长按空格、专用语音键都走这里）。识别中再松手则取消。 */
+            /**
+             * 松手结束录音并触发离线识别（长按空格、专用语音键都走这里）。识别中再松手则取消。
+             * 锁定语音是例外：长按那一下的松手要忽略，之后静音自动结束；再按一次空格则主动结束。
+             */
             override fun onRelease(keyEventCode: Int) {
+                if (voiceLockRequested) {
+                    if (voiceLockIgnoreRelease) {
+                        voiceLockIgnoreRelease = false
+                        return
+                    }
+                    // 识别中（含静音自动结束后的等待）不再响应空格，避免误取消结果；
+                    // 顺手清掉锁定标志，下一段重新按键时从头开始。
+                    if (voiceController.isRecognizing) {
+                        voiceLockRequested = false
+                        return
+                    }
+                    if (voiceController.isActive) {
+                        voiceLockRequested = false
+                        voiceController.finish()
+                    } else {
+                        voiceLockRequested = false
+                    }
+                    return
+                }
                 if (voiceController.isActive) {
                     if (voiceController.isRecognizing) voiceController.cancel()
                     else voiceController.finish()
@@ -162,13 +194,45 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
 
             /** 滑出按键 / 触摸被系统打断时放弃本次录音，不上屏。 */
             override fun onCancel() {
+                voiceLockRequested = false
+                voiceLockIgnoreRelease = false
                 voiceController.cancel()
             }
 
             /** 长按空格键触发语音：与主题 long_click 映射无关，松手由 onRelease 结束。 */
             override fun onSpaceVoice() {
+                voiceLockRequested = false
+                voiceLockIgnoreRelease = false
                 handleLocalVoiceInput()
             }
+
+            /** 长按空格进入锁定语音：松手不结束，说完自动停止；再点一次空格主动结束。 */
+            override fun onSpaceVoiceLock() {
+                if (!LocalVoiceSettings.isEnabled(service)) {
+                    switchToVoiceInputMethod()
+                    return
+                }
+                // 已在录音：视为「再按一次」主动结束（走与 onRelease 相同语义）。
+                if (voiceController.isActive) {
+                    if (voiceController.isRecognizing) voiceController.cancel()
+                    else {
+                        voiceLockRequested = false
+                        voiceController.finish()
+                    }
+                    return
+                }
+                voiceLockRequested = true
+                voiceLockIgnoreRelease = true
+                if (voiceController.start(lockMode = true)) {
+                    voiceStartedAt = SystemClock.elapsedRealtime()
+                } else {
+                    voiceLockRequested = false
+                    voiceLockIgnoreRelease = false
+                    inputBarDelegate.setVoiceRecording(false)
+                }
+            }
+
+            override fun isVoiceLockActive(): Boolean = this@CommonKeyboardActionListener.isVoiceLockActive()
 
             override fun onAction(action: KeyAction) {
                 val text = action.getText(KeyboardWindow.currentKeyboard)
@@ -415,7 +479,7 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                 when (arg) {
                     "DEPLOY" -> {
                         Timber.i("try to start maintenance via command ...")
-                        rime.launchOnReady { api -> api.deploy() }
+                        rime.launchDeploy(service)
                     }
 
                     "SYNC_USER_DATA" -> {
@@ -625,7 +689,14 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
         }
         // 严格取「当前选区」：getActiveText(3) 在无选区时会 fallback 到光标前文/上次提交，
         // 导致翻译错内容；这里必须只用 getSelectedText。
-        val selected = service.currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        // 保留选区首尾原有的空白（换行/空格行），只把中间的实际文字送去翻译；
+        // 替换时再把首尾空白原样补回，否则选区附带的空行/空格行会被 trim 吃掉。
+        val rawSelected = service.currentInputConnection?.getSelectedText(0)?.toString().orEmpty()
+        val leadingWs = rawSelected.takeWhile { it.isWhitespace() }
+        val trailingWs = rawSelected.takeLastWhile { it.isWhitespace() }
+        val coreEnd = rawSelected.length - trailingWs.length
+        val selected =
+            if (leadingWs.length < coreEnd) rawSelected.substring(leadingWs.length, coreEnd) else ""
         val direction = LocalVoiceSettings.textTranslateDirection(service)
         val chain = OfflineTranslator.chain(direction, OfflineTranslator.isChinese(selected))
         service.lifecycleScope.launch {
@@ -672,20 +743,110 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                 )
                 return@launch
             }
-            replaceSelectionWithText(translated)
+            replaceSelectionWithText(translated, leadingWs, trailingWs)
             service.toast("已替换为译文：$translated", Toast.LENGTH_SHORT)
         }
     }
 
-    /** 用译文替换当前选区：beginBatchEdit + 删选区 + 写入译文，避免破坏光标后内容。 */
-    private fun replaceSelectionWithText(translated: String) {
+    /**
+     * 剪贴板条目翻译：长按剪贴板条目菜单触发。
+     * 与「翻译选中文本」共用离线引擎和方向设置；译文不直接替换，而是弹窗展示，
+     * 用户可选「上屏」（插入输入框）或「复制译文」，原文仍保留在剪贴板历史里。
+     */
+    fun translateClipboardText(text: String) {
+        if (!LocalVoiceSettings.isTextTranslateEnabled(service)) {
+            service.toast(
+                "文本翻译已在设置里关闭（设置 → 本地语音识别 → 选中文本翻译）",
+                Toast.LENGTH_SHORT,
+            )
+            return
+        }
+        if (!OfflineTranslator.isAvailable()) {
+            service.toast("当前设备不支持离线翻译（需 Android 9+ / arm64）", Toast.LENGTH_SHORT)
+            return
+        }
+        val source = text.trim()
+        if (source.isEmpty()) {
+            service.toast("剪贴板条目没有可翻译的文字", Toast.LENGTH_SHORT)
+            return
+        }
+        val direction = LocalVoiceSettings.textTranslateDirection(service)
+        val chain = OfflineTranslator.chain(direction, OfflineTranslator.isChinese(source))
+        service.lifecycleScope.launch {
+            val missing = mutableListOf<String>()
+            for (pair in chain.pairs) {
+                if (OfflineTranslator.installed(service, pair) == null) {
+                    missing += "${pair.source}→${pair.target}"
+                }
+            }
+            if (missing.isNotEmpty()) {
+                showTranslateDiagnostic(
+                    "离线语言包未就绪",
+                    "方向：${chain.label}\n缺少：${missing.joinToString("、")}\n\n" +
+                        "请到 设置 → 本地语音识别 → 离线翻译语言包 →「下载/检查」。\n" +
+                        "每套约 50MB，首次需联网且下载较慢，请等提示「就绪」后再翻译。",
+                )
+                return@launch
+            }
+            service.toast("正在离线翻译…", Toast.LENGTH_SHORT)
+            val translated = runCatching {
+                OfflineTranslator.translate(service, source, direction)
+            }.getOrNull()
+            if (translated.isNullOrBlank()) {
+                showTranslateDiagnostic(
+                    "翻译返回空结果",
+                    "已取剪贴板「${source.take(40)}${if (source.length > 40) "…" else ""}」，" +
+                        "方向 ${chain.label}，语言包已就绪，但引擎返回空。\n\n" +
+                        "请确认该条目是 ${chain.pairs[0].source} 文本。",
+                )
+                return@launch
+            }
+            showClipboardTranslationResult(source, translated, chain.label)
+        }
+    }
+
+    /** 译文结果弹窗：展示原文摘要与译文，「上屏」插入输入框，「复制译文」写入系统剪贴板。 */
+    private fun showClipboardTranslationResult(
+        source: String,
+        translated: String,
+        directionLabel: String,
+    ) {
+        val excerpt =
+            source.take(60) + if (source.length > 60) "…" else ""
+        val message =
+            "方向：$directionLabel\n原文：${excerpt.replace("\n", " ⏎ ")}\n\n译文：\n$translated"
+        val dialog =
+            AlertDialog.Builder(context)
+                .setTitle(R.string.translate_clipboard_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.translate_clipboard_insert) { _, _ ->
+                    service.commitText(translated)
+                    service.toast("译文已上屏", Toast.LENGTH_SHORT)
+                }
+                .setNeutralButton(R.string.translate_clipboard_copy) { _, _ ->
+                    runCatching {
+                        clipboardManager.setPrimaryClip(ClipData.newPlainText("翻译结果", translated))
+                    }
+                    service.toast("译文已复制", Toast.LENGTH_SHORT)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .create()
+        service.showDialog(dialog)
+    }
+
+    /**
+     * 用译文替换当前选区：beginBatchEdit + 删选区 + 写入译文，避免破坏光标后内容。
+     * [leading]/[trailing] 是选区首尾原有的空白（空行/空格行），删掉整个原选区后原样补回，
+     * 这样翻译只改动正文，不会吃掉选区附带的换行与空格。
+     */
+    private fun replaceSelectionWithText(translated: String, leading: String, trailing: String) {
         val ic = service.currentInputConnection ?: return
         ic.beginBatchEdit()
-        val selLen = ic.getSelectedText(0)?.length ?: 0
-        if (selLen > 0) {
-            ic.deleteSurroundingText(selLen, 0)
-        }
-        ic.commitText(translated, 1)
+        // 关键：绝不能用 deleteSurroundingText 删选区。Android BaseInputConnection 在
+        // 「当前有选区」时会先删选区，再按 beforeLength 额外删光标之前的字符——传 selLen
+        // 等于「删掉选区 + 再删掉选区前同样长度的文字」，正好把选区前面的空行/空格行吃掉。
+        // commitText 按 InputConnection 规范会自动替换当前选区，选区外内容一律不动。
+        ic.commitText(leading + translated + trailing, 1)
         ic.endBatchEdit()
     }
 

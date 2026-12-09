@@ -6,6 +6,7 @@
  */
 package com.osfans.trime.ime.voice
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -50,6 +51,22 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
         var peakLevel = 0f
         var silentMs = 0
         var heardSpeech = false
+        /** 锁定语音：松手不结束，靠短静音判定说完自动结束。 */
+        var lockMode: Boolean = false
+        var lockSilenceMs: Int = 1500
+        /** 自适应底噪门（借鉴 CyIME SpeechEnergyGate），只在锁定语音时启用。 */
+        val energyGate = SpeechEnergyGate()
+
+        /** 流式+后备复核：流式定稿后再用离线引擎整段复核，失败保留流式结果。 */
+        var backupFamily: String? = null
+        var backupModel: ResolvedVoiceModel? = null
+        var backupEngine: AsrEngine? = null
+        var backupJob: Job? = null
+        var backupTimeoutJob: Job? = null
+        var backupDone = false
+        var streamingText: String? = null
+        /** 后备复核需要整段 PCM；只有开启它或「保存录音」时才缓存。 */
+        val keepPcm: Boolean get() = keepAudio || backupModel != null
     }
 
     @Volatile
@@ -114,8 +131,30 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
         }
     }
 
-    /** 开始一次录音；失败时已给出提示并返回 false。 */
-    fun start(): Boolean {
+    /**
+     * 后备引擎解析：auto 时优先 SenseVoice（自带标点、整段准确），其次任一已安装的离线家族。
+     * 指定家族但未安装时不擅自换模型，直接退回「仅流式」，避免用户以为用的是所选引擎。
+     */
+    private fun resolveBackup(context: Context): Pair<String, ResolvedVoiceModel>? {
+        val saved = LocalVoiceSettings.streamBackupFamily(context)
+        val ids = if (saved == "auto") {
+            listOf("sensevoice") + VoiceModels.FAMILIES.map { it.id }
+                .filter { it != "sensevoice" && !VoiceModels.isStreaming(it) }
+        } else {
+            listOf(saved)
+        }
+        for (id in ids) {
+            val model = VoiceModels.status(context, id).resolved ?: continue
+            return id to model
+        }
+        return null
+    }
+
+    /**
+     * 开始一次录音；失败时已给出提示并返回 false。
+     * [lockMode] = 锁定语音（松手不结束，靠短静音判定说完）；普通按住说话传 false。
+     */
+    fun start(lockMode: Boolean = false): Boolean {
         cancel()
         publishRecording(false)
         main.post {
@@ -142,9 +181,30 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
             notice("未找到本地模型，请把模型文件放到：${status.root.absolutePath}")
             return false
         }
+        // 后备复核只对流式家族有意义；模型缺失时本次自动退化为仅流式，不阻断识别。
+        val backup =
+            if (VoiceModels.isStreaming(familyId) && LocalVoiceSettings.isStreamBackupEnabled(service)) {
+                resolveBackup(service)
+            } else {
+                null
+            }
+        if (backup == null && VoiceModels.isStreaming(familyId) &&
+            LocalVoiceSettings.isStreamBackupEnabled(service)
+        ) {
+            notice("未找到后备离线模型，本次只用流式结果")
+        }
         // 按住瞬间就在后台预热离线识别器：录音与加载并行，松手解码通常直接命中缓存。
         // 不改动卸载策略，流式家族仍走「按住时按需加载」。
         VoiceLifecycle.ensureLoaded(service, familyId, model)
+        // 后备模型与流式模型并行预热：录音期间加载，松手后不必再等几百 MB 冷启动。
+        backup?.let { (family, backupModel) ->
+            VoiceLifecycle.ensureLoaded(service, family, backupModel)
+        }
+        // 神经自动标点：按住期间后台预加载 CT-Transformer 模型，定稿时直接命中；
+        // 模型未下载或加载失败时 handleFinal 会自动回退启发式句末补标点。
+        if (LocalVoiceSettings.isNeuralPunctuationEnabled(service)) {
+            NeuralPunctuator.ensureLoaded(service)
+        }
         // 热词 = 自定义热词 + Rime 用户词库快照 + 光标前文字，全部本地处理。
         val contextText =
             if (LocalVoiceSettings.isHotwordsContextEnabled(service)) service.voiceContextText() else ""
@@ -163,6 +223,7 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
             }
         // 翻译与简繁转换会整体改写最终文本，稳定化只能用于「原样上屏」的流式会话。
         val stableMode = VoiceModels.isStreaming(familyId) &&
+            backup == null &&
             !LocalVoiceSettings.isTranslateEnabled(service) &&
             !ChineseConverter.needsTable(LocalVoiceSettings.outputConversion(service))
 
@@ -171,16 +232,37 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
             familyId,
             keepAudio = LocalVoiceSettings.isSaveRecording(service),
             stableMode = stableMode,
-        )
+        ).apply {
+            this.lockMode = lockMode
+            this.lockSilenceMs = LocalVoiceSettings.spaceVoiceLockSilenceMs(service)
+            if (backup != null) {
+                this.backupFamily = backup.first
+                this.backupModel = backup.second
+            }
+        }
         current = session
         val listener = object : AsrListener {
             override fun onFinal(text: String) {
                 main.post {
                     if (current !== session || session.finished || session.delivering) return@post
-                    // 这里不能置 finished：离线翻译耗时长、也可能抛异常，会话必须保持「未完成」，
-                    // 否则 5 分钟超时兜底与用户取消都会被 finished 短路，结果是识别中提示
-                    // 永远不收起、composing 半句残留、结果丢失。delivering 只防引擎重复回调。
+                    // 这里不能置 finished：后备复核 / 离线翻译耗时长、也可能抛异常，会话必须
+                    // 保持「未完成」，否则超时兜底与用户取消都会被 finished 短路。
                     session.delivering = true
+                    if (session.backupModel != null && session.backupFamily != null) {
+                        // 流式定稿先留住，后备引擎失败/超时就直接用它上屏，不丢结果。
+                        session.streamingText = text
+                        notice("正在用后备引擎复核…")
+                        scope.launch { runBackup(session) }
+                        return@post
+                    }
+                    handleFinal(session, text)
+                }
+            }
+
+            /** 文本后处理 / 翻译 / 上屏，流式与后备复核共用的唯一出口。 */
+            private fun handleFinal(session: Session, text: String) {
+                main.post {
+                    if (current !== session || session.finished) return@post
                     if (text.isBlank()) {
                         val hint =
                             if (session.peakLevel < 0.02f) {
@@ -192,17 +274,49 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
                         cleanup(session)
                         return@post
                     }
+                    // 标点后处理：保留模型自带标点（中文全角/英文半角）、合并连续标点、
+                    // 去掉 SenseVoice 汉字间的 token 空格；语义移植自 CyIME，纯字符串处理。
+                    // 放在纠错之前，让规则表作用在规范化后的原文上，翻译输入也随之受益。
+                    val polished = SpeechTextCleaner.clean(text)
+                    // 神经自动标点（CT-Transformer）接管时补全句中/句末标点。native 调用
+                    // 与模型加载都放到 IO 协程，避免主线程卡顿；加载未完成或调用失败时
+                    // 回退启发式句末补标点。两者互斥：神经启用且就绪时不再走 appendEndMark。
+                    val neuralOn = LocalVoiceSettings.isNeuralPunctuationEnabled(service) &&
+                        PunctuationModels.isReady(service)
+                    if (neuralOn) {
+                        scope.launch {
+                            val punctuated = NeuralPunctuator.punctuate(service, polished) ?: polished
+                            deliverFinal(session, punctuated)
+                        }
+                    } else {
+                        val punctuated = if (LocalVoiceSettings.isEndPunctuationEnabled(service)) {
+                            SpeechPunctuator.appendEndMark(polished)
+                        } else {
+                            polished
+                        }
+                        deliverFinal(session, punctuated)
+                    }
+                }
+            }
+
+            /**
+             * 文本层纠错 / 简繁转换 / 可选离线翻译 / 上屏。标点已在传入前决定
+             * （神经或启发式），这里只处理标点之后的链路，避免重复。
+             */
+            private fun deliverFinal(session: Session, punctuated: String) {
+                main.post {
+                    if (current !== session || session.finished) return@post
                     // 文本层纠错只作用于「识别原文」一次，随后才做简繁转换：
                     // 规则表统一写简体，转换结果仍然跟随用户的输出设置。
                     // 覆盖 SenseVoice / Paraformer / CTC 等所有不吃 ASR 热词的家族。
-                    val corrected = VoiceCorrections.apply(service, text)
+                    val corrected = VoiceCorrections.apply(service, punctuated)
                     // 上屏前按设置做离线简繁转换；转换失败时 ChineseConverter 原样返回。
                     val mode = LocalVoiceSettings.outputConversion(service)
                     val traditional = service.isTraditionalMode
                     val original = ChineseConverter.convert(service, corrected, mode, traditional)
                     Timber.i(
                         "LocalVoice result %d -> %d -> %d chars, corrected=%s, mode=%s, traditional=%s (%.1fs audio)",
-                        text.length, corrected.length, original.length, text != corrected,
+                        punctuated.length, corrected.length, original.length, punctuated != corrected,
                         mode, traditional, session.seconds,
                     )
 
@@ -250,13 +364,76 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
                 }
             }
 
+            /**
+             * 后备复核：把流式期间缓存的整段 PCM 再喂给一套离线引擎。
+             * 离线引擎自带标点与整段语言模型，结果比流式词表更符合书面表达；
+             * 它的 onFinal/onError 都汇到 [finishBackup]，只交付一次。
+             */
+            private fun runBackup(session: Session) {
+                val family = session.backupFamily ?: return
+                val model = session.backupModel ?: return
+                val backupListener = object : AsrListener {
+                    override fun onFinal(text: String) {
+                        main.post { finishBackup(session, text, null) }
+                    }
+
+                    override fun onError(message: String) {
+                        main.post { finishBackup(session, session.streamingText.orEmpty(), message) }
+                    }
+                }
+                val engine = OfflineSherpaEngine(
+                    context = service,
+                    scope = scope,
+                    listener = backupListener,
+                    familyId = family,
+                    model = model,
+                    // 后备引擎只做整段复核：热词交给流式引擎，避免不同架构的词表接口差异。
+                    hotwords = "",
+                    sessionHotwords = "",
+                    onLoadStart = { main.post { notice("正在加载后备模型…") } },
+                )
+                session.backupEngine = engine
+                engine.start()
+                if (!engine.isRunning) return
+                val pcm = session.pcm.toByteArray()
+                if (pcm.size < 3200) {
+                    finishBackup(session, session.streamingText.orEmpty(), "录音太短")
+                    return
+                }
+                engine.feed(pcm)
+                engine.stop()
+                session.backupTimeoutJob = scope.launch {
+                    delay(30_000)
+                    main.post {
+                        if (!session.backupDone && current === session && !session.finished) {
+                            finishBackup(session, session.streamingText.orEmpty(), "后备引擎超时")
+                        }
+                    }
+                }
+            }
+
+            /** 后备结果只交付一次；失败时保留流式定稿，不打断上屏。 */
+            private fun finishBackup(session: Session, backupText: String, errorMessage: String?) {
+                if (session.backupDone || current !== session || session.finished) return
+                session.backupDone = true
+                session.backupTimeoutJob?.cancel()
+                session.backupEngine?.cancel()
+                val chosen = backupText.ifBlank { session.streamingText.orEmpty() }
+                if (errorMessage != null && chosen.isNotBlank()) {
+                    notice("后备引擎未完成（$errorMessage），已保留流式结果")
+                }
+                handleFinal(session, chosen)
+            }
+
             /** 流式引擎：中间结果直接写进目标输入框，松手后仍走 onFinal 定稿上屏。 */
             override fun onPartial(text: String) {
                 main.post {
                     if (current !== session || session.finished || !recording) return@post
+                    // 预览与定稿共用同一套标点规范化，避免松手上屏时文字突然跳动。
+                    val polished = SpeechTextCleaner.clean(text)
                     if (session.stableMode) {
                         // 稳定前缀：不变的部分 commitText 落定，只让末尾几个字留在 composing。
-                        val step = stabilizer.onPartial(text)
+                        val step = stabilizer.onPartial(polished)
                         if (!service.updateVoiceComposing(step.tail, step.commitDelta)) {
                             // 本帧没写进输入框（ic 为空或 batch edit 抛错）：必须回滚 stabilizer，
                             // 否则后续帧都按「这段已落定」计算 tail，文字会永久缺字。
@@ -264,7 +441,7 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
                         }
                     } else {
                         // 翻译 / 简繁转换会改写整句，保持原来的整句 composing 替换。
-                        service.updateVoiceComposing(text)
+                        service.updateVoiceComposing(polished)
                     }
                 }
             }
@@ -325,22 +502,39 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
                 // stop() 直接返回空文本，表现为「按住有语音栏、松手却没有文字」。
                 // 流式引擎自己持有队列，这里不必再缓存整段录音（省内存 / 少 GC / 更省电）。
                 session.pcmBytes += chunk.size
-                if (session.keepAudio) session.pcm.write(chunk)
+                // 后备复核需要整段 PCM；仅在开启它或「保存录音」时才缓存，不白占内存。
+                if (session.keepPcm) session.pcm.write(chunk)
                 session.engine?.feed(chunk)
                 val level = AudioRecorder.pcmLevel(chunk)
                 if (level > session.peakLevel) session.peakLevel = level
                 main.post {
                     if (recording && current === session) onLevelChanged?.invoke(level)
                 }
-                // 省电：说完话后还一直按着键时，麦克风与解码器会持续满负荷跑。
-                // 检测到一段静音就自动结束识别；完全没说话时也提前收工，不再空转到 2 分钟。
-                if (powerSave && !session.finishing && !session.finished) {
-                    if (level > 0.02f) {
+                // 静音自动结束：
+                // · 锁定语音必须靠它判定「说完」——松手不结束，连续静音到短阈值就自动识别；
+                //   判定用自适应底噪门（学习环境噪声）替代固定 0.02f，安静房间/嘈杂环境都更稳。
+                // · 普通按住说话沿用省电开关的固定阈值 + 长阈值（说完还按着键 / 完全没说话时提前收工）。
+                val autoStop = powerSave || session.lockMode
+                if (autoStop && !session.finishing && !session.finished) {
+                    val speaking =
+                        if (session.lockMode) {
+                            !session.energyGate.quiet(AudioRecorder.pcmRms(chunk))
+                        } else {
+                            level > 0.02f
+                        }
+                    if (speaking) {
                         session.heardSpeech = true
                         session.silentMs = 0
                     } else {
                         session.silentMs += AudioRecorder.CHUNK_MILLIS
-                        val limit = if (session.heardSpeech) 10_000 else 20_000
+                        val limit =
+                            if (session.lockMode && session.heardSpeech) {
+                                session.lockSilenceMs
+                            } else if (session.heardSpeech) {
+                                10_000
+                            } else {
+                                20_000
+                            }
                         if (session.silentMs >= limit) {
                             main.post {
                                 if (current === session && !session.finishing && !session.finished) {
@@ -432,8 +626,10 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
         session.finished = true
         session.watchdog?.cancel()
         session.timeoutJob?.cancel()
+        session.backupTimeoutJob?.cancel()
         session.recorder?.stop()
         session.engine?.cancel()
+        session.backupEngine?.cancel()
         if (current === session) current = null
     }
 

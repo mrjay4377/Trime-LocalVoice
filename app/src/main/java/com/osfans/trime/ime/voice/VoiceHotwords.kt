@@ -49,11 +49,17 @@ object VoiceHotwords {
      * 只有 Transducer 架构实现了 createStream(String hotwords)。其它架构
      * （SenseVoice / Paraformer / CTC）走的是 OfflineRecognizerImpl 的默认实现，
      * 里面直接 SHERPA_ONNX_EXIT(-1) —— 会给不支持的模型传热词就是杀进程，必须白名单。
-     * 另外 greedy_search 解码不消费 context graph，这条通道实际收益有限，
-     * 真正的上下文理解主要靠下方 LLM 架构的 config.hotwords。
+     *
+     * 流式 X-ASR（STREAMING_FAMILY）曾在此白名单里，结果是「一按语音键就识别失败」：
+     * 1) native 的 EncodeHotwords 要求 modeling_unit 为 cjkchar/bpe/cjkchar+bpe，
+     *    否则直接 SHERPA_ONNX_EXIT(-1) 杀进程；流式 OnlineModelConfig() 没设这个字段，
+     *    而热词默认开启、光标前上下文也会生成热词，于是几乎必然触发；
+     * 2) 流式引擎用 greedy_search，解码器根本不读 context graph，热词对结果零收益。
+     * 综合起来对 X-ASR 传热词是「只有崩溃风险、没有任何好处」，因此移除。
+     * parakeet 走 OfflineRecognizer（另一套 createStream），不受此问题影响，保留。
+     * 真正的上下文理解主要靠下方 LLM 架构的 config.hotwords / setOption。
      */
     private val STREAM_HOTWORD_FAMILIES = setOf(
-        VoiceModels.STREAMING_FAMILY,
         "parakeet",
     )
 

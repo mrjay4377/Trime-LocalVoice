@@ -5,8 +5,9 @@
  *   https://github.com/ximeiorg/ochwpro
  *   https://www.modelscope.cn/models/bikeand/ochwpro
  * 1.72M 参数、7356 个汉字类、CASIA-OLHWDB 训练，Top-1 90.46%。
- * 权重与字表都不进 Git 仓库（INT8 约 2.1 MB + 51 KB），首次使用时下载到
- * 应用私有外部目录 /handwriting/，之后完全离线推理。
+ * 权重与字表随 APK 打进 assets/handwriting（INT8 约 2.1 MB + 51 KB），首次使用时
+ * 拷到应用私有外部目录 /handwriting/（或使用者资料夹），之后完全离线推理，
+ * 无需网络下载；modelscope 下载仅作兜底。
  *
  * 模型用官方导出的 INT8 动态量化版（ochwpro-int8.onnx）：接口与 FP32 完全一致
  * （input[batch,200,5] / mask[batch,200] / logits[batch,7356]），体积从 7 MB 降到
@@ -35,6 +36,9 @@ object HandwritingModels {
     const val DIR_NAME = "handwriting"
     const val MODEL_FILE = "ochwpro.onnx"
     const val INDEX_FILE = "char_index.json"
+
+    /** 打包进 APK 的资产目录（离线优先，无需首用下载）。 */
+    private const val ASSET_DIR = "handwriting"
 
     private const val MODEL_SIZE = 2_231_032L
     private const val MODEL_SHA256 = "3902aaae38df8c17d02d9fd5dad5f0045a4e6cda26d1812244fd135974bccf15"
@@ -131,6 +135,8 @@ object HandwritingModels {
         if (isReady(context)) return true
         val writable = dir(context)
         if (!writable.isDirectory && !writable.mkdirs()) return false
+        // 离线优先：打进 APK 的资产模型直接拷出来，不用走网络。
+        if (installFromAssets(context, writable)) return true
         val modelOk =
             downloadOne(MODEL_URLS, File(writable, MODEL_FILE), MODEL_SIZE, MODEL_SHA256)
         val indexOk =
@@ -138,6 +144,45 @@ object HandwritingModels {
         Timber.i("handwriting model download: model=%s index=%s", modelOk, indexOk)
         return modelOk && indexOk
     }
+
+    /**
+     * 把 APK 资产里的模型与字表拷到 [target]。模型按精确字节数校验，字表按最小长度
+     * 校验（与 [isReady] 口径一致）。资产是 INT8 版（与 MODEl_SIZE/SHA 常量同源），
+     * 因此拷贝后与下载版完全等价。失败返回 false，调用方继续走下载兜底。
+     */
+    private fun installFromAssets(context: Context, target: File): Boolean {
+        val modelOk =
+            copyAsset(context, "$ASSET_DIR/$MODEL_FILE", File(target, MODEL_FILE), MODEL_SIZE)
+        val indexOk =
+            copyAsset(context, "$ASSET_DIR/$INDEX_FILE", File(target, INDEX_FILE), null)
+        return modelOk && indexOk
+    }
+
+    private fun copyAsset(
+        context: Context,
+        assetPath: String,
+        dest: File,
+        expectedSize: Long?,
+    ): Boolean = runCatching {
+        context.assets.open(assetPath).use { input ->
+            val tmp = File(dest.parentFile, dest.name + ".tmp")
+            tmp.outputStream().use { output -> input.copyTo(output) }
+            val ok = expectedSize?.let { tmp.length() == it } ?: (tmp.length() > 1_000)
+            if (!ok) {
+                tmp.delete()
+                return@runCatching false
+            }
+            if (dest.exists() && !dest.delete()) {
+                tmp.delete()
+                return@runCatching false
+            }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+        }
+        true
+    }.getOrDefault(false)
 
     private fun downloadOne(
         urls: List<String>,

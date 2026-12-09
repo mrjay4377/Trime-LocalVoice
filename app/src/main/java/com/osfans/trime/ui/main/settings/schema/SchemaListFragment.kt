@@ -6,13 +6,16 @@
 package com.osfans.trime.ui.main.settings.schema
 
 import android.view.View
+import android.widget.Toast
 import androidx.lifecycle.viewModelScope
 import com.osfans.trime.core.SchemaItem
 import com.osfans.trime.core.data.UserDataManager
 import com.osfans.trime.ui.common.OnItemChangedListener
 import com.osfans.trime.ui.main.settings.ProgressFragment
 import com.osfans.trime.util.NaiveDustman
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 class SchemaListFragment :
@@ -96,8 +99,23 @@ class SchemaListFragment :
         viewModel.viewModelScope.launch {
             viewModel.rime.runOnReady {
                 setEnabledSchemata(schemaIds)
-                deploy()
-                UserDataManager.sync()
+                // 新增方案若带坏 YAML，librime 部署会报 Failure；原来直接抛到协程顶层，
+                // 结果是系统的「应用程序崩溃了」。这里吞掉异常并给出可操作的提示。
+                val result = runCatching { deploy() }
+                if (result.isFailure) {
+                    Timber.w(result.exceptionOrNull(), "Schema deploy failed")
+                    withContext(Dispatchers.Main) {
+                        context?.let { ctx ->
+                            Toast.makeText(
+                                ctx.applicationContext,
+                                "部署失败：请检查新增方案的 YAML（default.yaml / *.schema.yaml / *.dict.yaml）",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                } else {
+                    UserDataManager.sync()
+                }
             }
         }
     }

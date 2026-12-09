@@ -31,6 +31,7 @@ import com.osfans.trime.core.data.DataStorageMode
 import com.osfans.trime.core.data.UserDataManager
 import com.osfans.trime.core.data.WebDavPrefs
 import com.osfans.trime.core.data.WebDavSync
+import com.osfans.trime.daemon.launchDeploy
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.prefs.PreferenceDelegate
 import com.osfans.trime.ui.common.PaddingPreferenceFragment
@@ -99,9 +100,7 @@ class ProfileSettingsFragment : PaddingPreferenceFragment() {
             updateDataPathSummary()
             // 授予权限后资料夹变为可直接读写，重新部署以把配置落到外部资料夹。
             if (prefs.dataStorageMode.getValue() == DataStorageMode.EXTERNAL_DIRECT) {
-                lifecycleScope.launch {
-                    viewModel.rime.runOnReady { deploy() }
-                }
+                viewModel.rime.launchDeploy(requireContext())
             }
         }
 
@@ -446,7 +445,7 @@ class ProfileSettingsFragment : PaddingPreferenceFragment() {
         ctx.toast("正在重新部署…")
         lifecycleScope.launch {
             runCatching { viewModel.rime.runOnReady { deploy() } }
-                .onFailure { ctx.toast("部署失败：${it.message}") }
+                .onFailure { ctx.toast("部署失败：请检查 Rime 配置 YAML（${it.message}）") }
         }
     }
 

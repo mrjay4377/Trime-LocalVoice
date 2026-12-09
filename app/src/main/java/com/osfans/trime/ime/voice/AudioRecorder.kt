@@ -41,6 +41,12 @@ class AudioRecorder(
 
         /** 带偏移的音量计算，供空音频判定逐块扫描，避免为每块复制数组。 */
         fun pcmLevel(pcm: ByteArray, offset: Int, size: Int): Float {
+            val rms = pcmRms(pcm, offset, size)
+            return if (rms <= 0.001) 0f else ((20 * log10(rms) + 60) / 60).toFloat().coerceIn(0f, 1f)
+        }
+
+        /** 原始 RMS（0..1），供自适应底噪门 SpeechEnergyGate 使用；与 pcmLevel 共用一次能量扫描。 */
+        fun pcmRms(pcm: ByteArray, offset: Int = 0, size: Int = pcm.size): Float {
             val count = minOf(size, pcm.size - offset) / 2
             if (count <= 0) return 0f
             var energy = 0.0
@@ -50,8 +56,7 @@ class AudioRecorder(
                     .toShort().toDouble() / 32768.0
                 energy += sample * sample
             }
-            val rms = sqrt(energy / count)
-            return if (rms <= 0.001) 0f else ((20 * log10(rms) + 60) / 60).toFloat().coerceIn(0f, 1f)
+            return sqrt(energy / count).toFloat()
         }
     }
 

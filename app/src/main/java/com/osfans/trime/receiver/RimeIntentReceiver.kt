@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import com.osfans.trime.BuildConfig
 import com.osfans.trime.daemon.RimeDaemon
+import com.osfans.trime.daemon.launchDeploy
 import com.osfans.trime.daemon.launchOnReady
 import timber.log.Timber
 
@@ -23,7 +24,7 @@ class RimeIntentReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_DEPLOY -> {
                 Timber.i("try to start maintenance ...")
-                rime.launchOnReady { it.deploy() }
+                rime.launchDeploy(context)
             }
 
             ACTION_SYNC_USER_DATA -> {

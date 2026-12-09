@@ -51,7 +51,9 @@ import com.osfans.trime.ime.voice.LocalVoiceSettings
 import com.osfans.trime.ime.voice.ModelCatalog
 import com.osfans.trime.ime.voice.ModelInstaller
 import com.osfans.trime.ime.voice.ModelVariant
+import com.osfans.trime.ime.voice.NeuralPunctuator
 import com.osfans.trime.ime.voice.OfflineTranslator
+import com.osfans.trime.ime.voice.PunctuationModels
 import com.osfans.trime.ime.voice.VoiceLifecycle
 import com.osfans.trime.core.data.UserDataManager
 import com.osfans.trime.ime.voice.VoiceCorrections
@@ -83,6 +85,10 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     private var languagePreference: ListPreference? = null
     private var keepAlivePreference: ListPreference? = null
     private var powerSavePreference: SwitchPreferenceCompat? = null
+    private var neuralPunctuationPreference: SwitchPreferenceCompat? = null
+    private var punctModelPreference: Preference? = null
+    private var streamBackupPreference: SwitchPreferenceCompat? = null
+    private var streamBackupFamilyPreference: ListPreference? = null
     private var sourcePreference: Preference? = null
     private var itnPreference: SwitchPreferenceCompat? = null
     private var conversionPreference: ListPreference? = null
@@ -97,6 +103,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     private var modelsPreference: Preference? = null
     private var deletePreference: Preference? = null
     private var userDirPreference: SwitchPreferenceCompat? = null
+    private var lockSilencePreference: ListPreference? = null
     private var installJob: Job? = null
     private var progressDialog: AlertDialog? = null
 
@@ -156,6 +163,45 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             )
 
             addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_SPACE_VOICE_LOCK
+                    title = "长按空格锁定语音（松手不停）"
+                    summary = "开启后长按空格开始录音、松手不结束；检测到连续静音自动判定说完并上屏，也可再按一次空格主动结束。需先开启「长按空格语音」"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.isSpaceVoiceLockOn(ctx)
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setSpaceVoiceLockOn(ctx, newValue as Boolean)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                ListPreference(ctx).apply {
+                    key = KEY_SPACE_VOICE_LOCK_SILENCE
+                    title = "锁定语音 · 说完判定（静音时长）"
+                    summary = "停说多久后自动结束并识别"
+                    entries = arrayOf("1 秒", "1.5 秒（推荐）", "2 秒", "3 秒", "自定义…")
+                    entryValues = arrayOf("1000", "1500", "2000", "3000", "custom")
+                    value = LocalVoiceSettings.spaceVoiceLockSilenceMs(ctx).toString()
+                    isIconSpaceReserved = false
+                    lockSilencePreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        val raw = (newValue as String)
+                        if (raw == CUSTOM_LOCK_SILENCE) {
+                            // 选中「自定义」不立即写值：弹输入框，确认后写、取消则回到原选中项。
+                            promptCustomLockSilence(ctx)
+                            false
+                        } else {
+                            LocalVoiceSettings.setSpaceVoiceLockSilenceMs(ctx, raw.toIntOrNull() ?: 1500)
+                            refresh(ctx)
+                            true
+                        }
+                    }
+                },
+            )
+
+            addPreference(
                 Preference(ctx).apply {
                     key = KEY_PERMISSION
                     title = getString(R.string.local_asr_permission)
@@ -172,33 +218,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 },
             )
 
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_USER_DIR
-                    title = "模型存放位置：用户目录"
-                    summary = "默认跟随使用者资料夹，native 可直接读取；关闭则固定应用私有目录"
-                    isIconSpaceReserved = false
-                    isChecked = LocalVoiceSettings.useUserDataDir(ctx)
-                    userDirPreference = this
-                    setOnPreferenceChangeListener { _, newValue ->
-                        val on = newValue as Boolean
-                        LocalVoiceSettings.setUseUserDataDir(ctx, on)
-                        // 开启但还没「所有文件访问权限」时，引导去系统设置授权（Android 11+ 必需）。
-                        if (on && !VoiceModels.hasAllFilesAccess()) {
-                            runCatching {
-                                allFilesLauncher.launch(
-                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                                        .setData(Uri.fromParts("package", ctx.packageName, null)),
-                                )
-                            }
-                        }
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(category(ctx, KEY_CATEGORY_MODELS, "识别服务与模型"))
+            addPreference(category(ctx, KEY_CATEGORY_MODELS, "模型与引擎"))
 
             addPreference(
                 Preference(ctx).apply {
@@ -212,8 +232,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     }
                 },
             )
-
-            addPreference(category(ctx, KEY_CATEGORY_MODELS, "模型"))
 
             addPreference(
                 Preference(ctx).apply {
@@ -267,6 +285,32 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     sourcePreference = this
                     setOnPreferenceClickListener {
                         showSourceDialog(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_USER_DIR
+                    title = "模型存放位置：用户目录"
+                    summary = "默认跟随使用者资料夹，native 可直接读取；关闭则固定应用私有目录"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.useUserDataDir(ctx)
+                    userDirPreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        val on = newValue as Boolean
+                        LocalVoiceSettings.setUseUserDataDir(ctx, on)
+                        // 开启但还没「所有文件访问权限」时，引导去系统设置授权（Android 11+ 必需）。
+                        if (on && !VoiceModels.hasAllFilesAccess()) {
+                            runCatching {
+                                allFilesLauncher.launch(
+                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                        .setData(Uri.fromParts("package", ctx.packageName, null)),
+                                )
+                            }
+                        }
+                        refresh(ctx)
                         true
                     }
                 },
@@ -346,6 +390,113 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
 
             addPreference(
                 SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_END_PUNCTUATION
+                    title = "句末自动补标点"
+                    summary = "流式模型无标点时按语义补 ？／。／，· 已有标点不重复"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.isEndPunctuationEnabled(ctx)
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setEndPunctuationEnabled(ctx, newValue as Boolean)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_NEURAL_PUNCTUATION
+                    title = "神经自动标点"
+                    summary = "CT-Transformer 模型补全句中/句末标点 · 需先下载标点模型"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.isNeuralPunctuationEnabled(ctx)
+                    neuralPunctuationPreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        val enable = newValue as Boolean
+                        // 未就绪时拒绝开启：开了也没效果，反而让用户困惑。先提示去下载。
+                        if (enable && !PunctuationModels.isReady(ctx)) {
+                            toast(ctx, "请先下载标点模型（神经自动标点）")
+                            refresh(ctx)
+                            false
+                        } else {
+                            LocalVoiceSettings.setNeuralPunctuationEnabled(ctx, enable)
+                            if (enable) NeuralPunctuator.ensureLoaded(ctx)
+                            refresh(ctx)
+                            true
+                        }
+                    }
+                },
+            )
+
+            addPreference(
+                Preference(ctx).apply {
+                    key = KEY_PUNCT_MODEL
+                    title = "标点模型（神经自动标点）"
+                    summary = "未安装（72 MB）· 点击下载"
+                    isIconSpaceReserved = false
+                    punctModelPreference = this
+                    setOnPreferenceClickListener {
+                        if (PunctuationModels.isReady(ctx)) {
+                            toast(ctx, "标点模型已就绪")
+                        } else {
+                            startPunctInstall(ctx)
+                        }
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_STREAM_BACKUP
+                    title = "流式 + 后备复核"
+                    summary = "流式实时出字 · 松手再用离线模型整段复核补标点"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.isStreamBackupEnabled(ctx)
+                    streamBackupPreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setStreamBackupEnabled(ctx, newValue as Boolean)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                ListPreference(ctx).apply {
+                    key = KEY_STREAM_BACKUP_FAMILY
+                    title = "后备引擎"
+                    entries = BACKUP_LABELS
+                    entryValues = BACKUP_VALUES
+                    isIconSpaceReserved = false
+                    streamBackupFamilyPreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setStreamBackupFamily(ctx, newValue as String)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_POWER_SAVE
+                    title = "省电模式"
+                    summary = "流式单核推理 · 静音 10 秒自动结束录音 · 不缓存整段 PCM"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.isPowerSave(ctx)
+                    powerSavePreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setPowerSave(ctx, newValue as Boolean)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(category(ctx, KEY_CATEGORY_TRANSLATE, "离线翻译"))
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
                     key = KEY_TRANSLATE
                     title = "语音输入后翻译（离线）"
                     summary = "识别结果先本地翻译再上屏 · 首次需下载语言包"
@@ -421,29 +572,13 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 },
             )
 
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_POWER_SAVE
-                    title = "省电模式"
-                    summary = "流式单核推理 · 静音 10 秒自动结束录音 · 不缓存整段 PCM"
-                    isIconSpaceReserved = false
-                    isChecked = LocalVoiceSettings.isPowerSave(ctx)
-                    powerSavePreference = this
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setPowerSave(ctx, newValue as Boolean)
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(category(ctx, KEY_CATEGORY_HOTWORDS, "热词与上下文提示"))
+            addPreference(category(ctx, KEY_CATEGORY_HOTWORDS, "热词与纠错"))
 
             addPreference(
                 SwitchPreferenceCompat(ctx).apply {
                     key = KEY_HOTWORDS
                     title = "热词与上下文提示"
-                    summary = "把统一词库文件（voice/hotwords.txt）、Rime 用户词库与光标前文字交给本地识别引擎，全程离线。Qwen3-ASR / FunASR Nano 完整支持；流式 Zipformer / Parakeet 走 Transducer 通道；SenseVoice / Paraformer / CTC 架构不支持热词"
+                    summary = "把统一词库文件（voice/hotwords.txt）、Rime 用户词库与光标前文字交给本地识别引擎，全程离线。Qwen3-ASR / FunASR Nano 完整支持；Parakeet 走离线 Transducer 通道；流式 X-ASR / Paraformer 用 greedy_search，原生不支持热词；SenseVoice / CTC 架构同样不支持"
                     isIconSpaceReserved = false
                     isChecked = LocalVoiceSettings.isHotwordsEnabled(ctx)
                     setOnPreferenceChangeListener { _, newValue ->
@@ -499,8 +634,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     }
                 },
             )
-
-            addPreference(category(ctx, KEY_CATEGORY_CORRECTIONS, "识别结果纠错（全部模型）"))
 
             addPreference(
                 SwitchPreferenceCompat(ctx).apply {
@@ -559,6 +692,8 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     }
                 },
             )
+
+            addPreference(category(ctx, KEY_CATEGORY_RUNTIME, "运行与录音"))
 
             addPreference(
                 ListPreference(ctx).apply {
@@ -619,7 +754,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 },
             )
 
-            // 咩版把用法说明放在页尾小字：这里列表只留一行，完整说明点开看。
             addPreference(
                 Preference(ctx).apply {
                     key = KEY_USAGE
@@ -1390,6 +1524,16 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             )
         }
 
+    /** 下载安装神经自动标点模型（CT-Transformer），复用统一进度对话框。 */
+    private fun startPunctInstall(ctx: Context) =
+        runInstall(ctx, PunctuationModels.PHASE_DOWNLOAD) { active, onStage ->
+            PunctuationModels.install(
+                context = ctx.applicationContext,
+                isActive = active,
+                onStage = onStage,
+            )
+        }
+
     /** 下载安装与本地 ZIP 导入共用的进度对话框、结果提示与错误处理。 */
     private fun runInstall(
         ctx: Context,
@@ -1544,6 +1688,54 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     LocalVoiceSettings.setKeepAliveMinutes(ctx, family, minutes)
                     refresh(ctx)
                     toast(ctx, "已设为空闲 $minutes 分钟后卸载")
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * 锁定语音「说完判定」自定义静音时长：弹数字输入框，填毫秒（范围同
+     * [LocalVoiceSettings.setSpaceVoiceLockSilenceMs] 的 800–5000）。确认后写值并刷新，
+     * 列表项自动定位回自定义输入值；取消不写值，列表维持原选中项。
+     */
+    private fun promptCustomLockSilence(ctx: Context) {
+        val current = LocalVoiceSettings.spaceVoiceLockSilenceMs(ctx)
+        val min = LocalVoiceSettings.MIN_LOCK_SILENCE_MS
+        val max = LocalVoiceSettings.MAX_LOCK_SILENCE_MS
+        val density = ctx.resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val input =
+            EditText(ctx).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(current.toString())
+                setSelection(current.toString().length)
+                hint = "$min – $max"
+            }
+        val container =
+            LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad / 2, pad, 0)
+                addView(
+                    input,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+            }
+        AlertDialog.Builder(ctx)
+            .setTitle("自定义说完判定（静音时长）")
+            .setMessage("锁定语音松手后，静音该时长（毫秒）即判定说完并自动识别。可填 $min – $max 毫秒。")
+            .setView(container)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val ms = input.text.toString().trim().toIntOrNull()
+                if (ms == null || ms !in min..max) {
+                    toast(ctx, "请输入 $min – $max 之间的毫秒数")
+                } else {
+                    LocalVoiceSettings.setSpaceVoiceLockSilenceMs(ctx, ms)
+                    refresh(ctx)
+                    toast(ctx, "已设为静音 $ms 毫秒后判定说完")
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1723,6 +1915,24 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             val label = CONVERSION_SHORT[CONVERSION_VALUES.indexOf(conversion).coerceAtLeast(0)]
             summary = "当前：$label"
         }
+        // 后备复核只对流式家族有意义；没有后备模型时控制器会自动退回仅流式。
+        val backupOn = LocalVoiceSettings.isStreamBackupEnabled(ctx)
+        val streamingSelected = VoiceModels.isStreaming(family)
+        streamBackupPreference?.apply {
+            isVisible = streamingSelected
+            isChecked = backupOn
+            summary = if (backupOn) {
+                "已开启：流式先出字，松手后整段复核补标点；失败保留流式结果"
+            } else {
+                "仅流式：松手即定稿，延迟最低"
+            }
+        }
+        streamBackupFamilyPreference?.apply {
+            isVisible = streamingSelected && backupOn
+            val v = LocalVoiceSettings.streamBackupFamily(ctx)
+            value = v
+            summary = "当前：${BACKUP_LABELS[BACKUP_VALUES.indexOf(v).coerceAtLeast(0)]}"
+        }
         val translateOn = LocalVoiceSettings.isTranslateEnabled(ctx)
         translatePreference?.isChecked = translateOn
         translateDirectionPreference?.apply {
@@ -1760,6 +1970,36 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             summary = "当前：${OfflineTranslator.DIRECTION_LABELS[OfflineTranslator.DIRECTION_VALUES.indexOf(d).coerceAtLeast(0)]}"
         }
         powerSavePreference?.isChecked = LocalVoiceSettings.isPowerSave(ctx)
+        // 神经自动标点：摘要随模型就绪状态变化；未就绪时开关仍是可点的，
+        // 但切换回调会拒绝开启并提示先下载，避免开了却没效果。
+        val punctReady = PunctuationModels.isReady(ctx)
+        neuralPunctuationPreference?.apply {
+            isChecked = LocalVoiceSettings.isNeuralPunctuationEnabled(ctx)
+            summary = if (punctReady) {
+                "已就绪 · 定稿时补全句中/句末标点（覆盖句末自动补标点）"
+            } else {
+                "模型未安装 · 点击下方「标点模型」下载后可用"
+            }
+        }
+        punctModelPreference?.summary = if (punctReady) {
+            "已就绪（72 MB）· 点击重新安装"
+        } else {
+            "未安装（72 MB）· 点击下载"
+        }
+        // 锁定语音「说完判定」：自定义毫秒数不在预设档位里时，选中态落在「自定义…」入口，
+        // 副标题显示实际毫秒；预设档位则直接定位到对应秒数。
+        val lockSilenceMs = LocalVoiceSettings.spaceVoiceLockSilenceMs(ctx)
+        val lockSilence = lockSilenceMs.toString()
+        lockSilencePreference?.apply {
+            val v = if (lockSilence in LOCK_SILENCE_VALUES) lockSilence else CUSTOM_LOCK_SILENCE
+            value = v
+            summary =
+                if (v == CUSTOM_LOCK_SILENCE) {
+                    "当前：自定义 · 静音 ${lockSilenceMs} 毫秒后判定说完"
+                } else {
+                    "当前：${LOCK_SILENCE_LABELS[LOCK_SILENCE_VALUES.indexOf(v)]}"
+                }
+        }
         val keepAliveMinutes = LocalVoiceSettings.keepAliveMinutes(ctx, family)
         val keepAlive = keepAliveMinutes.toString()
         keepAlivePreference?.apply {
@@ -1881,10 +2121,17 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         const val REQUEST_MIC = 1001
         const val KEY_ENABLED = "lv_enabled"
         const val KEY_SPACE_VOICE = "lv_space_voice"
+        const val KEY_SPACE_VOICE_LOCK = "lv_space_voice_lock"
+        const val KEY_SPACE_VOICE_LOCK_SILENCE = "lv_space_voice_lock_silence"
+
+        /** 说完判定列表里「自定义」项的 entryValue，选中后弹输入框填毫秒。 */
+        const val CUSTOM_LOCK_SILENCE = "custom"
         const val KEY_VENDOR = "lv_vendor"
         const val KEY_PERMISSION = "lv_permission"
         const val KEY_CATEGORY_BASIC = "lv_category_basic"
         const val KEY_CATEGORY_MODELS = "lv_category_models"
+        const val KEY_CATEGORY_TRANSLATE = "lv_category_translate"
+        const val KEY_CATEGORY_RUNTIME = "lv_category_runtime"
         const val KEY_MODELS = "lv_models"
         const val KEY_IMPORT_ZIP = "lv_import_zip"
         const val KEY_DELETE_MODELS = "lv_delete_models"
@@ -1894,6 +2141,11 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_LANGUAGE = "lv_language"
         const val KEY_ITN = "lv_itn"
         const val KEY_OUTPUT_CONVERSION = "lv_output_conversion"
+        const val KEY_END_PUNCTUATION = "lv_end_punctuation"
+        const val KEY_NEURAL_PUNCTUATION = "lv_neural_punctuation"
+        const val KEY_PUNCT_MODEL = "lv_punct_model"
+        const val KEY_STREAM_BACKUP = "lv_stream_backup"
+        const val KEY_STREAM_BACKUP_FAMILY = "lv_stream_backup_family"
         const val KEY_KEEP_ALIVE = "lv_keep_alive"
         const val KEY_POWER_SAVE = "lv_power_save"
         const val KEY_UNLOAD_DELAY = "lv_unload_delay"
@@ -1912,7 +2164,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_HOTWORDS_CONTEXT = "lv_hotwords_context"
         const val KEY_HOTWORDS_BOOK_RELOAD = "lv_hotwords_book_reload"
         const val KEY_HOTWORDS_BOOK_IMPORT = "lv_hotwords_book_import"
-        const val KEY_CATEGORY_CORRECTIONS = "lv_category_corrections"
         const val KEY_CORRECTIONS_ENABLED = "lv_corrections_enabled"
         const val KEY_CORRECTIONS_EDIT = "lv_corrections_edit"
         const val KEY_CORRECTIONS_RELOAD = "lv_corrections_reload"
@@ -1934,6 +2185,10 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         val LANGUAGE_FAMILIES = setOf("sensevoice", "funasr_nano")
         /** 引擎里真正读取 ITN 的家族；其余家族隐藏该开关，避免给出无效选项。 */
         val ITN_FAMILIES = LANGUAGE_FAMILIES
+        /** 可作后备复核的离线家族（流式家族自己不能当自己的后备）。 */
+        val BACKUP_FAMILIES = VoiceModels.FAMILIES.filterNot { VoiceModels.isStreaming(it.id) }
+        val BACKUP_VALUES = arrayOf("auto") + BACKUP_FAMILIES.map { it.id }.toTypedArray()
+        val BACKUP_LABELS = arrayOf("自动（优先 SenseVoice）") + BACKUP_FAMILIES.map { it.label }.toTypedArray()
         /** 简繁转换档位：顺序固定为 正常 / 标准 / 台湾 / 香港 / 繁转简 / 跟随。 */
         val CONVERSION_VALUES = arrayOf("off", "s2t", "s2tw", "s2hk", "t2s", "auto")
         val CONVERSION_LABELS = arrayOf(
@@ -1954,6 +2209,14 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             "空闲 15 分钟后卸载",
             "空闲 30 分钟后卸载",
             "自定义空闲时间…（自己填分钟数）",
+        )
+        val LOCK_SILENCE_VALUES = arrayOf("1000", "1500", "2000", "3000", CUSTOM_LOCK_SILENCE)
+        val LOCK_SILENCE_LABELS = arrayOf(
+            "1 秒",
+            "1.5 秒（推荐）",
+            "2 秒",
+            "3 秒",
+            "自定义…（自己填毫秒数）",
         )
         val UNLOAD_DELAY_VALUES = arrayOf("1", "3", "5", "10", "30")
         val UNLOAD_DELAY_LABELS = arrayOf(

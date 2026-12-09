@@ -23,6 +23,12 @@ data class ModelVariant(
     val baseUrl: String = "",
     /** 自定义基址全部失败时，是否回退到 BiBi-Keyboard 官方 release 的同名 ZIP。 */
     val fallbackToBibi: Boolean = false,
+    /**
+     * CNB 国内直连基址（以 / 结尾）：腾讯云 CNB 仓库 Release 附件，下载会 302 跳到
+     * asset.cnb.cool（腾讯 CDN），国内无代理直连。用于本仓自打包的模型；为空则不启用。
+     * 与 [baseUrl]（GitHub 兜底）并存：自动模式下 CNB 会参与并发测速，国内用户通常最快。
+     */
+    val cnbBaseUrl: String = "",
 ) {
     /** 设置页列表使用的复合值：家族 / 变体。 */
     val id: String get() = "$familyId/$key"
@@ -45,14 +51,24 @@ object ModelCatalog {
         "https://github.com/mrjay4377/Trime-LocalVoice/releases/download/asr-models/"
 
     /**
-     * 0 = 自动（镜像优先 → 官方兜底），1 = 官方，2..4 = 镜像。
+     * CNB 国内直连基址（腾讯云 CNB 仓库 Release 附件，302 → asset.cnb.cool CDN）。
+     * 实测：https://cnb.cool/trime-models/trime/-/releases/download/asr-models/<file>
+     * 302 跳 asset.cnb.cool，Content-Length 与上传一致，国内直连无需任何代理。
+     */
+    private const val CNB_BASE =
+        "https://cnb.cool/trime-models/trime/-/releases/download/asr-models/"
+
+    /**
+     * 0 = 自动（并发测速选最快，失败再按速度回退），1 = 官方，2..4 = 镜像。
      *
-     * 国内网络下 GitHub 官方会 302 跳到 objects.githubusercontent.com，多数情况直接超时，
-     * 因此自动模式把实测可用的镜像排在前，官方只作为最后兜底，避免每个模型都先白等 30 秒。
+     * 国内网络下 GitHub 官方会 302 跳到 objects.githubusercontent.com，多数情况直接超时。
+     * 自动模式不再按固定顺序尝试：下载前并发探测各源实际吞吐（各取 256KB），按速度排序后
+     * 再逐个回退，避免卡在名义靠前但实际很慢的镜像上（实测 ghproxy.net 约 30KB/s，
+     * ghfast.top / fastgit.cc 约 1.3–1.4MB/s）。
      * hub.gitmirror.com / github.moeyy.xyz / mirror.ghproxy.com 已实测失效，不再使用。
      */
     val SOURCES = listOf(
-        "自动（镜像优先 → 官方兜底）",
+        "自动（测速选最快，失败再逐个回退）",
         "GitHub 官方",
         "镜像 1 · ghproxy.net",
         "镜像 2 · ghfast.top",
@@ -91,6 +107,7 @@ object ModelCatalog {
             label = "标准版 int8（中文推荐）",
             zipName = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.zip",
             downloadMiB = 153,
+            cnbBaseUrl = CNB_BASE,
             files = listOf(
                 SENSE_VOICE_TOKENS,
                 spec("model.int8.onnx", 239_233_841L, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
@@ -203,6 +220,7 @@ object ModelCatalog {
             label = "TeleSpeech CTC int8（中文，体积最小）",
             zipName = "sherpa-onnx-telespeech-ctc-int8-zh-2024-06-04.zip",
             downloadMiB = 180,
+            cnbBaseUrl = CNB_BASE,
             files = listOf(
                 spec("tokens.txt", 66_642L, ""),
                 spec("model.int8.onnx", 340_990_949L, ""),
@@ -217,6 +235,7 @@ object ModelCatalog {
             label = "X-ASR 480ms（中英，边说边出字）",
             zipName = "sherpa-onnx-streaming-x-asr-480ms-zh-en.zip",
             downloadMiB = 529,
+            cnbBaseUrl = CNB_BASE,
             files = listOf(
                 spec("tokens.txt", 58_806L, ""),
                 spec("encoder-480ms.onnx", 592_968_361L, ""),
@@ -233,6 +252,7 @@ object ModelCatalog {
             label = "Paraformer 中英 int8（边说边出字）",
             zipName = "sherpa-onnx-streaming-paraformer-bilingual-zh-en.zip",
             downloadMiB = 973,
+            cnbBaseUrl = CNB_BASE,
             files = listOf(
                 spec("tokens.txt", 75_756L, ""),
                 spec("encoder.int8.onnx", 165_462_184L, ""),
@@ -262,6 +282,7 @@ object ModelCatalog {
             zipName = "sherpa-onnx-x-asr-480ms-punct-int8.zip",
             downloadMiB = 148,
             baseUrl = LOCAL_RELEASE_BASE,
+            cnbBaseUrl = CNB_BASE,
             files = listOf(
                 spec("tokens.txt", 58_806L, ""),
                 spec("encoder.int8.onnx", 155_278_641L, "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e"),
@@ -278,6 +299,7 @@ object ModelCatalog {
             zipName = "sherpa-onnx-streaming-zipformer-zh-int8.zip",
             downloadMiB = 154,
             baseUrl = LOCAL_RELEASE_BASE,
+            cnbBaseUrl = CNB_BASE,
             files = listOf(
                 spec("tokens.txt", 20_628L, ""),
                 spec("encoder.int8.onnx", 161_141_793L, "5ac51e27981bb4dab01bb9be4958453ba50c3b61c063ddda0eab23fd3671aa4f"),
@@ -331,14 +353,19 @@ object ModelCatalog {
 
     fun variantsOf(familyId: String): List<ModelVariant> = VARIANTS.filter { it.familyId == familyId }
 
-    /** 按下载源返回候选 URL；自动模式镜像优先、官方兜底，避免国内先卡在官方 302 上。 */
+    /**
+     * 按下载源返回候选 URL。自动模式镜像优先、官方兜底，避免国内先卡在官方 302 上；
+     * 若变体配置了 CNB 国内直连基址，则并入候选（ModelInstaller 会用并发测速选快，
+     * 国内用户通常 CNB 最快）。手动选源时保持用户指定，不擅自混入 CNB。
+     */
     fun candidateUrls(variant: ModelVariant, sourceIndex: Int): List<String> {
         val official = baseOf(variant) + variant.zipName
+        val cnb = variant.cnbBaseUrl.takeIf { it.isNotEmpty() }?.let { it + variant.zipName }
         // 走本仓的变体：所有本仓地址（镜像+官方）都失败后，再追加 BiBi 官方同名 ZIP 兜底。
         val bibiFallback = if (variant.fallbackToBibi) listOf(RELEASE_BASE + variant.zipName) else emptyList()
         if (sourceIndex == 0) {
             val mirrors = (PREFIXES.drop(2) + EXTRA_MIRRORS).map { it + official }
-            return mirrors + official + bibiFallback
+            return (listOfNotNull(cnb) + mirrors + official + bibiFallback).distinct()
         }
         val prefix = PREFIXES.getOrElse(sourceIndex) { "" }
         val primary = if (prefix.isEmpty()) official else prefix + official

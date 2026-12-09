@@ -30,9 +30,9 @@
 name: luna_pinyin
 version: "2024.02.10"
 sort: by_weight
-# 本分支不随包分发 essay.txt（八股文预设词频，约 5.7 MB）。
-# 关闭预设词汇后，编译词典时不会再去找 essay.txt，首次部署也少编译一个大词库。
-use_preset_vocabulary: false
+# 本分支随包分发 essay.txt（八股文预设词频，约 5.7 MB）。
+# 开启预设词汇后，常用词会按八股文词频排在罕用字前面；代价是首次部署多编译一个大词库。
+use_preset_vocabulary: true
 ...
 
 〇	ling

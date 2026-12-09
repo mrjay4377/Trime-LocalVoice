@@ -21,6 +21,7 @@ import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.core.InputTabLayout
 import com.osfans.trime.ime.core.TrimeInputMethodService
+import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
 import com.osfans.trime.ime.keyboard.KeyboardWindow
 import com.osfans.trime.ime.segments.SegmentsWindow
 import com.osfans.trime.ime.window.BoardWindow
@@ -37,6 +38,7 @@ class ClipboardWindow(di: DI, private val initialTab: Int = 0) : BoardWindow.Bar
 
     private val service: TrimeInputMethodService by instance()
     private val windowManager: BoardWindowManager by instance()
+    private val commonKeyboardActionListener: CommonKeyboardActionListener by instance()
     private val scope: ThemeScope by instance()
     private val theme: Theme get() = scope.theme
 
@@ -83,6 +85,11 @@ class ClipboardWindow(di: DI, private val initialTab: Int = 0) : BoardWindow.Bar
                 launchTextSharing(text)
             }
 
+            override fun onTranslate(bean: DatabaseBean) {
+                val text = bean.text ?: return
+                commonKeyboardActionListener.translateClipboardText(text)
+            }
+
             override fun onSegment(bean: DatabaseBean) {
                 val text = bean.text ?: return
                 windowManager.attachWindow(SegmentsWindow(di, text))
@@ -119,6 +126,11 @@ class ClipboardWindow(di: DI, private val initialTab: Int = 0) : BoardWindow.Bar
             override fun onShare(bean: DatabaseBean) {
                 val text = bean.text ?: return
                 launchTextSharing(text)
+            }
+
+            override fun onTranslate(bean: DatabaseBean) {
+                val text = bean.text ?: return
+                commonKeyboardActionListener.translateClipboardText(text)
             }
 
             override fun onSegment(bean: DatabaseBean) {

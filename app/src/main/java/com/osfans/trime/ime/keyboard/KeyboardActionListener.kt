@@ -28,6 +28,12 @@ interface KeyboardActionListener {
     /** 长按空格触发语音（设置项「长按空格语音」开启时由 KeyView 调用）。 */
     fun onSpaceVoice() {}
 
+    /** 长按空格进入「锁定语音」（松手不结束，说完自动停止）。默认回退到普通按住说话。 */
+    fun onSpaceVoiceLock() = onSpaceVoice()
+
+    /** 锁定语音是否正在进行；KeyView 据此把用于「结束录音」的那次空格短按吞掉。 */
+    fun isVoiceLockActive(): Boolean = false
+
     fun onAction(action: KeyAction)
 
     /**

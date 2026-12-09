@@ -15,6 +15,9 @@ import com.osfans.trime.core.data.UserDataManager
 import io.github.whiredplanck.storageaccess.StorageAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
@@ -24,6 +27,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
@@ -72,6 +76,13 @@ object ModelInstaller {
     const val PHASE_READY = "完成"
 
     private const val DEFAULT_MIME = "application/octet-stream"
+
+    // 下载加速：先并发测速挑最快镜像（主力收益），再用多个 Range 连接分块并行。
+    private const val USER_AGENT = "TrimeLocalVoice/1.0"
+    private const val PROBE_BYTES = 256 * 1024
+    private const val MAX_PARTS = 4
+    /** 小于此值的包不分块：连接开销大于收益。 */
+    private const val MULTI_MIN_BYTES = 16L * 1024 * 1024
 
     /** 安装后的目录：voice/<家族>/<变体>。 */
     fun installedDir(context: Context, variant: ModelVariant): File =
@@ -647,7 +658,196 @@ object ModelInstaller {
         }
     }
 
-    /** 依次尝试候选源；换源时丢弃上一源留下的不完整分片。 */
+    /** 单个源的测速结果，bytesPerSec < 0 表示不可用。 */
+    private data class SourceProbe(val url: String, val bytesPerSec: Double)
+
+    /**
+     * 并发探测候选源的实际吞吐，按快到慢排序。
+     * 各源同时取 PROBE_BYTES（Range 0-N），用耗时算 B/s；不通或不支持 Range 的排最后。
+     * 只在多源时调用——手动选源通常只有一个候选，测速没有意义。
+     */
+    private suspend fun rankSources(
+        urls: List<String>,
+        isActive: () -> Boolean,
+    ): List<String> = coroutineScope {
+        if (urls.size <= 1) return@coroutineScope urls
+        val probes = urls.map { url ->
+            async(Dispatchers.IO) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = URL(url).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 8_000
+                    conn.readTimeout = 12_000
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("User-Agent", USER_AGENT)
+                    conn.setRequestProperty("Range", "bytes=0-${PROBE_BYTES - 1}")
+                    conn.connect()
+                    if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+                        return@async SourceProbe(url, -1.0)
+                    }
+                    val start = System.nanoTime()
+                    var got = 0L
+                    val buf = ByteArray(16 * 1024)
+                    conn.inputStream.use { ins ->
+                        while (got < PROBE_BYTES) {
+                            if (!isActive()) throw CancellationException("下载已取消")
+                            val n = ins.read(buf, 0, minOf(buf.size, (PROBE_BYTES - got).toInt()))
+                            if (n <= 0) break
+                            got += n
+                        }
+                    }
+                    val ms = (System.nanoTime() - start) / 1_000_000.0
+                    val bps = if (ms > 0.0) got * 1000.0 / ms else 0.0
+                    Timber.i("voice source probe %s: %.0f KiB/s", url, bps / 1024)
+                    SourceProbe(url, bps)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "voice source probe failed: %s", url)
+                    SourceProbe(url, -1.0)
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+        }.awaitAll()
+        probes.sortedByDescending { it.bytesPerSec }.map { it.url }
+    }
+
+    /** 用 Range 0-0 读取 Content-Range 拿到文件总大小；服务端不支持时返回 -1。 */
+    private fun remoteSize(url: String): Long {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 20_000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.setRequestProperty("Range", "bytes=0-0")
+            conn.connect()
+            if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL) return -1L
+            val contentRange = conn.getHeaderField("Content-Range") ?: return -1L
+            return contentRange.substringAfterLast('/').toLongOrNull() ?: -1L
+        } catch (t: Throwable) {
+            Timber.w(t, "voice probe size failed: %s", url)
+            return -1L
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** 清掉分块下载可能留下的临时文件。 */
+    private fun deleteParts(dest: File) {
+        (0 until MAX_PARTS).forEach { File(dest.path + ".part$it").delete() }
+    }
+
+    /**
+     * 单源下载入口：已有断点续传进度、或服务端不支持 Range 时走原单连接逻辑；
+     * 否则用多个 Range 连接并行下载再合并。
+     */
+    private suspend fun downloadOneMulti(
+        url: String,
+        dest: File,
+        resumeMeta: File,
+        isActive: () -> Boolean,
+        onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
+        tag: String,
+    ) {
+        val existing = if (dest.isFile) dest.length() else 0L
+        val resumable = existing > 0L && resumeMeta.isFile &&
+            runCatching { resumeMeta.readText() }.getOrNull() == url
+        if (resumable) {
+            // 已有同一 URL 的续传进度：沿用单连接断点续传，不丢进度。
+            downloadOne(url, dest, resumeMeta, isActive, onStage, tag)
+            return
+        }
+        val total = remoteSize(url)
+        if (total <= 0L || total < MULTI_MIN_BYTES) {
+            downloadOne(url, dest, resumeMeta, isActive, onStage, tag)
+            return
+        }
+        downloadParallel(url, dest, total, resumeMeta, isActive, onStage, tag)
+    }
+
+    /** 多 Range 连接并行下载到 part 文件，全部完成后按顺序合并为 dest。 */
+    private suspend fun downloadParallel(
+        url: String,
+        dest: File,
+        total: Long,
+        resumeMeta: File,
+        isActive: () -> Boolean,
+        onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
+        tag: String,
+    ) = coroutineScope {
+        val parts = minOf(MAX_PARTS, maxOf(1, (total / (8L * 1024 * 1024)).toInt()))
+        val chunk = (total + parts - 1) / parts
+        val partFiles = (0 until parts).map { File(dest.path + ".part$it") }
+        deleteParts(dest)
+        dest.delete()
+        resumeMeta.writeText(url)
+        val doneBytes = AtomicLong(0L)
+        val reported = AtomicLong(-1L)
+
+        val jobs = (0 until parts).map { i ->
+            async(Dispatchers.IO) {
+                val from = i.toLong() * chunk
+                val to = minOf(from + chunk - 1L, total - 1L)
+                if (from >= total) return@async
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = URL(url).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 15_000
+                    conn.readTimeout = 30_000
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("User-Agent", USER_AGENT)
+                    conn.setRequestProperty("Range", "bytes=$from-$to")
+                    conn.connect()
+                    if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+                        throw IOException("分块 $i 返回 HTTP ${conn.responseCode}")
+                    }
+                    FileOutputStream(partFiles[i], false).use { out ->
+                        val buf = ByteArray(128 * 1024)
+                        conn.inputStream.use { ins ->
+                            while (true) {
+                                if (!isActive()) throw CancellationException("下载已取消")
+                                val n = ins.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                val done = doneBytes.addAndGet(n.toLong())
+                                val percent = (done * 100 / total).toInt().coerceIn(0, 99)
+                                if (reported.getAndSet(percent.toLong()) != percent.toLong()) {
+                                    onStage(
+                                        PHASE_DOWNLOAD,
+                                        percent,
+                                        "%.1f / %.1f MiB · %s（%d 线程）".format(
+                                            done / 1048576.0, total / 1048576.0, tag, parts,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+        }
+        jobs.awaitAll()
+        FileOutputStream(dest, false).use { out ->
+            partFiles.forEach { part ->
+                if (!part.isFile) throw IOException("分块缺失：${part.name}")
+                part.inputStream().use { it.copyTo(out, 128 * 1024) }
+            }
+        }
+        if (dest.length() != total) {
+            throw IOException("下载不完整：${dest.length()} / $total 字节")
+        }
+        partFiles.forEach { it.delete() }
+        resumeMeta.delete()
+    }
+
+    /**
+     * 依次尝试候选源（已按实测速度排序）；换源时丢弃上一源留下的不完整分片。
+     */
     private suspend fun downloadWithFallback(
         urls: List<String>,
         dest: File,
@@ -655,10 +855,12 @@ object ModelInstaller {
         isActive: () -> Boolean,
         onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
     ) {
+        if (urls.size > 1) onStage(PHASE_DOWNLOAD, 0, "正在测速选择最快下载源…")
+        val ranked = rankSources(urls, isActive)
         var last: Throwable? = null
-        urls.forEachIndexed { index, url ->
+        ranked.forEachIndexed { index, url ->
             try {
-                downloadOne(url, dest, resumeMeta, isActive, onStage, "源 ${index + 1}/${urls.size}")
+                downloadOneMulti(url, dest, resumeMeta, isActive, onStage, "源 ${index + 1}/${ranked.size}")
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -666,8 +868,9 @@ object ModelInstaller {
                 Timber.w(t, "voice model download source failed: %s", url)
                 last = t
                 dest.delete()
+                deleteParts(dest)
                 resumeMeta.delete()
-                if (index != urls.lastIndex) {
+                if (index != ranked.lastIndex) {
                     onStage(PHASE_DOWNLOAD, 0, "源 ${index + 1} 不可用，正在尝试下一个…")
                 }
             }
@@ -698,7 +901,7 @@ object ModelInstaller {
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "TrimeLocalVoice/1.0")
+            conn.setRequestProperty("User-Agent", USER_AGENT)
             if (canResume) conn.setRequestProperty("Range", "bytes=$existing-")
             conn.connect()
             val code = conn.responseCode

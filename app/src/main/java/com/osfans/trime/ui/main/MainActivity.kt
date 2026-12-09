@@ -32,6 +32,7 @@ import com.hjq.permissions.XXPermissions
 import com.osfans.trime.BuildConfig
 import com.osfans.trime.R
 import com.osfans.trime.core.data.UserDataManager
+import com.osfans.trime.daemon.launchDeploy
 import com.osfans.trime.daemon.launchOnReady
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.soundeffect.SoundEffectManager
@@ -170,7 +171,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupToolbarMenu(menu: Menu) {
         val optionMenuItems = listOf(
             menu.item(R.string.deploy, R.drawable.ic_baseline_refresh_reversed_24, showAsAction = true) {
-                viewModel.rime.launchOnReady { it.deploy() }
+                viewModel.rime.launchDeploy(this)
             },
             menu.item(R.string.test_input, R.drawable.ic_baseline_keyboard_24, showAsAction = true) {
                 testInputPanel?.show(window)

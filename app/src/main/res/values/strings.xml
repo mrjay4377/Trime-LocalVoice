@@ -7,8 +7,8 @@
 
 <resources xmlns:xliff="urn:oasis:names:en:xliff:document:1.2">
     <!-- Input Method Platform Tittle  -->
-    <string name="app_name_release">Trime</string>
-    <string name="app_name_debug">Trime</string>
+    <string name="app_name_release">Trime LocalVoice</string>
+    <string name="app_name_debug">Trime LocalVoice</string>
     <!-- Preference settings -->
     <string name="qq_group_1">Trime QQ group 1</string>
     <string name="qq_group_2">Trime QQ group 2</string>
@@ -263,6 +263,10 @@
     <string name="local_asr_settings">本地语音识别</string>
     <string name="handwriting_settings">手写输入</string>
     <string name="translate_selected_text">翻译选中文本</string>
+    <string name="translate_clipboard">翻译</string>
+    <string name="translate_clipboard_title">剪贴板翻译</string>
+    <string name="translate_clipboard_insert">上屏</string>
+    <string name="translate_clipboard_copy">复制译文</string>
     <string name="local_asr_enabled">启用本地语音识别</string>
     <string name="local_asr_enabled_summary">长按空格说话，松手自动上屏；识别全程离线</string>
     <string name="local_asr_vendor">语音识别引擎</string>

@@ -92,6 +92,9 @@ abstract class ClipboardAdapter(
                 menu.item(R.string.share, R.drawable.ic_baseline_share_24, iconTint) {
                     onShare(bean)
                 }
+                menu.item(R.string.translate_clipboard, R.drawable.ic_baseline_content_copy_24, iconTint) {
+                    onTranslate(bean)
+                }
                 menu.item(R.string.word_segment, R.drawable.ic_baseline_view_comfy_24, iconTint) {
                     onSegment(bean)
                 }
@@ -136,6 +139,8 @@ abstract class ClipboardAdapter(
     abstract fun onEdit(id: Int)
 
     abstract fun onShare(bean: DatabaseBean)
+
+    open fun onTranslate(bean: DatabaseBean) {}
 
     abstract fun onSegment(bean: DatabaseBean)
 

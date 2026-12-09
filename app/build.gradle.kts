@@ -22,7 +22,9 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "com.osfans.trime"
+        // 本地语音分支：独立 applicationId，可与原版 com.osfans.trime 同时安装（共存）。
+        // namespace 保持 com.osfans.trime 不变，代码类名/R 类/provider 占位符均自动适配。
+        applicationId = "com.osfans.trime.localvoice"
         minSdk = 21
         targetSdk = 37
         versionCode = 20270101

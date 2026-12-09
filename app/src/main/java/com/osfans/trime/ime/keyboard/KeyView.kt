@@ -76,7 +76,10 @@ class KeyView(
         isRepeatable = key.click?.isRepeatable ?: false
         isSlideCursor = key.click?.isSlideCursor ?: false
         isSlideDelete = key.click?.isSlideDelete ?: false
-        hasLongPress = key.hasAction(KeyBehavior.LONG_CLICK)
+        // 空格语音开启时，即使主题没给空格配 long_click 也要启动长按计时，否则语音无法触发。
+        hasLongPress = key.hasAction(KeyBehavior.LONG_CLICK) ||
+            (key.getCode(KeyBehavior.CLICK) == KeyEvent.KEYCODE_SPACE &&
+                LocalVoiceSettings.isSpaceVoiceOn(context) && LocalVoiceSettings.isEnabled(context))
         hasDouble = key.hasAction(KeyBehavior.DOUBLE_CLICK)
         hasLazyDouble = key.hasAction(KeyBehavior.LAZY_DOUBLE_CLICK)
         hasPopup = key.popup.isNotEmpty()
@@ -105,9 +108,13 @@ class KeyView(
             } else {
                 when (behavior) {
                     KeyBehavior.CLICK -> {
-                        val pressedIdx = keyboard.firstPressedKeyIndex
-                        val actionBehavior = if (pressedIdx != -1 && pressedIdx != id) KeyBehavior.COMBO else behavior
-                        key.getAction(actionBehavior)?.let { processKeyAction(it, actionBehavior) }
+                        // 锁定语音进行中，再按一次空格用于结束录音，不上屏空格。
+                        val isSpace = key.getCode(KeyBehavior.CLICK) == KeyEvent.KEYCODE_SPACE
+                        if (!(isSpace && keyboardActionListener.isVoiceLockActive())) {
+                            val pressedIdx = keyboard.firstPressedKeyIndex
+                            val actionBehavior = if (pressedIdx != -1 && pressedIdx != id) KeyBehavior.COMBO else behavior
+                            key.getAction(actionBehavior)?.let { processKeyAction(it, actionBehavior) }
+                        }
                     }
 
                     KeyBehavior.DOUBLE_CLICK, KeyBehavior.LAZY_DOUBLE_CLICK,
@@ -164,7 +171,11 @@ class KeyView(
                 LocalVoiceSettings.isSpaceVoiceOn(context) &&
                 LocalVoiceSettings.isEnabled(context)
             if (spaceVoice) {
-                keyboardActionListener.onSpaceVoice()
+                if (LocalVoiceSettings.isSpaceVoiceLockOn(context)) {
+                    keyboardActionListener.onSpaceVoiceLock()
+                } else {
+                    keyboardActionListener.onSpaceVoice()
+                }
                 setPressedState(false)
                 dismissPopupPreview()
             } else if (key.popup.isNotEmpty()) {
