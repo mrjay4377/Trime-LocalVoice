@@ -14,10 +14,12 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.NinePatchDrawable
 import androidx.annotation.ColorInt
+import androidx.annotation.Keep
 import androidx.collection.LruCache
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.math.MathUtils
 import com.osfans.trime.core.data.DataManager
+import com.osfans.trime.data.prefs.PreferenceDelegate
 import com.osfans.trime.util.ColorUtils
 import com.osfans.trime.util.NinePatchBitmapFactory
 import com.osfans.trime.util.WeakHashSet
@@ -38,6 +40,17 @@ object ColorManager {
     private val prefs = ThemeManager.prefs
 
     private var isNightMode = false
+
+    /**
+     * 「主题跟随系统深浅色」开关本身只写 prefs，不通知任何配色监听。
+     * 若这里不监听，用户改完开关只能等下次切主题 / 系统深浅色切换才会应用，
+     * 表现为「设置完没马上生效」。这里在开关变化时立即重新解析一次当前配色。
+     */
+    @Keep
+    private val onFollowSystemDayNightChange =
+        PreferenceDelegate.OnChangeListener<Boolean> { _, _ ->
+            activateScheme(notify = true)
+        }
 
     val activeColorScheme: ColorScheme
         get() = requireNotNull(requireScope().activeColorScheme) { "ColorManager is not initialized" }
@@ -74,6 +87,9 @@ object ColorManager {
     fun init(configuration: Configuration) {
         isNightMode = configuration.isNightMode()
         activateScheme(notify = false)
+        // 注册「主题跟随系统深浅色」开关的变更监听：开关变化时立即重解析配色，
+        // 让「设置完马上生效」成立。listener 是弱引用持有，必须保留强引用（成员字段）。
+        prefs.followSystemDayNight.registerOnChangeListener(onFollowSystemDayNightChange)
 
         val maxMemory = Runtime.getRuntime().maxMemory() / 1024
         val cacheSize = maxMemory / 8

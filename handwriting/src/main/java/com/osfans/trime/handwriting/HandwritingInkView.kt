@@ -51,6 +51,16 @@ class HandwritingInkView(context: Context) : View(context) {
         invalidate()
     }
 
+    /**
+     * 设置笔迹粗细（dp），只改显示；识别用的落点序列与稀疏化距离（2dp）不受影响，
+     * 所以改粗细不会让笔画变粗到被当成多笔或塞满 512 长度的输入序列。
+     */
+    fun setPenWidthDp(widthDp: Float) {
+        if (widthDp <= 0f) return
+        inkPaint.strokeWidth = dp(widthDp)
+        invalidate()
+    }
+
     /** 主线程调用：拿到当前笔迹的不可变快照。 */
     fun snapshot(): List<InkStroke> = strokes.toList()
 

@@ -10,12 +10,19 @@
 package com.osfans.trime.ui.main.settings
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
+import androidx.preference.SeekBarPreference
 import androidx.preference.SwitchPreferenceCompat
 import com.osfans.trime.handwriting.HandwritingModels
 import com.osfans.trime.handwriting.HandwritingSettings
@@ -33,6 +40,15 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
     private var modelPreference: Preference? = null
     private var codePreference: Preference? = null
     private var downloading = false
+
+    /** 与语音设置一致：开启「用户目录」后引导授予「所有文件访问权限」，返回后刷新落点。 */
+    private val allFilesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            context?.let(::refresh)
+        }
+
+    private fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = requireContext()
@@ -68,6 +84,72 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
         )
 
         screen.addPreference(
+            SeekBarPreference(ctx).apply {
+                key = "hw_pause_ms"
+                title = "停顿时长"
+                summary = pauseSummary(HandwritingSettings.pauseMs(ctx))
+                isIconSpaceReserved = false
+                setMin(HandwritingSettings.MIN_PAUSE_MS)
+                max = HandwritingSettings.MAX_PAUSE_MS
+                seekBarIncrement = 50
+                value = HandwritingSettings.pauseMs(ctx)
+                setOnPreferenceChangeListener { _, newValue ->
+                    val v = newValue as Int
+                    HandwritingSettings.setPauseMs(ctx, v)
+                    summary = pauseSummary(v)
+                    true
+                }
+            },
+        )
+
+        screen.addPreference(
+            SeekBarPreference(ctx).apply {
+                key = "hw_pen_width"
+                title = "笔宽"
+                summary = penSummary(HandwritingSettings.penWidthDp(ctx))
+                isIconSpaceReserved = false
+                setMin(HandwritingSettings.MIN_PEN_WIDTH_DP)
+                max = HandwritingSettings.MAX_PEN_WIDTH_DP
+                seekBarIncrement = 1
+                value = HandwritingSettings.penWidthDp(ctx)
+                setOnPreferenceChangeListener { _, newValue ->
+                    val v = newValue as Int
+                    HandwritingSettings.setPenWidthDp(ctx, v)
+                    summary = penSummary(v)
+                    true
+                }
+            },
+        )
+
+        screen.addPreference(
+            Preference(ctx).apply {
+                key = "hw_reset_defaults"
+                title = "恢复默认设置"
+                summary = "把停顿时长与笔宽恢复为默认值（500 毫秒 / 3 dp）"
+                isIconSpaceReserved = false
+                setOnPreferenceClickListener {
+                    AlertDialog
+                        .Builder(ctx)
+                        .setTitle("恢复默认设置")
+                        .setMessage("将「停顿时长」恢复为 500 毫秒、「笔宽」恢复为 3 dp？")
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            HandwritingSettings.setPauseMs(ctx, HandwritingSettings.DEFAULT_PAUSE_MS)
+                            HandwritingSettings.setPenWidthDp(ctx, HandwritingSettings.DEFAULT_PEN_WIDTH_DP)
+                            findPreference<androidx.preference.SeekBarPreference>("hw_pause_ms")?.value =
+                                HandwritingSettings.DEFAULT_PAUSE_MS
+                            findPreference<androidx.preference.SeekBarPreference>("hw_pen_width")?.value =
+                                HandwritingSettings.DEFAULT_PEN_WIDTH_DP
+                            refresh(ctx)
+                            toast("已恢复默认：500 毫秒 / 3 dp（重进手写面板生效）")
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                    true
+                }
+            },
+        )
+
+        screen.addPreference(
             Preference(ctx).apply {
                 key = "hw_model"
                 title = "手写模型"
@@ -94,7 +176,17 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
                 isIconSpaceReserved = false
                 isChecked = HandwritingSettings.useUserDataDir(ctx)
                 setOnPreferenceChangeListener { _, value ->
-                    HandwritingSettings.setUseUserDataDir(ctx, value as Boolean)
+                    val on = value as Boolean
+                    HandwritingSettings.setUseUserDataDir(ctx, on)
+                    // 与语音一致：开启但还没「所有文件访问权限」时，引导去系统设置授权（Android 11+ 必需）。
+                    if (on && !hasAllFilesAccess()) {
+                        runCatching {
+                            allFilesLauncher.launch(
+                                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                    .setData(Uri.fromParts("package", ctx.packageName, null)),
+                            )
+                        }
+                    }
                     // 立即按新开关重算落点并迁移已有模型，避免重新下载。
                     HandwritingStorageBridge.sync(ctx.applicationContext)
                     HandwritingModels.migrateLegacy(ctx.applicationContext)
@@ -205,6 +297,17 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
     }
 
     private fun refresh(ctx: Context) {
+        // 滑块与说明行跟随当前值（恢复默认等外部改值后也能同步）。
+        val pause = HandwritingSettings.pauseMs(ctx)
+        val pen = HandwritingSettings.penWidthDp(ctx)
+        findPreference<SeekBarPreference>("hw_pause_ms")?.apply {
+            if (value != pause) value = pause
+            summary = pauseSummary(pause)
+        }
+        findPreference<SeekBarPreference>("hw_pen_width")?.apply {
+            if (value != pen) value = pen
+            summary = penSummary(pen)
+        }
         // 按当前存储模式/权限刷新落点（使用者资料夹 ↔ 私有目录）。
         val appliedPath = HandwritingStorageBridge.sync(ctx.applicationContext)
         modelPreference?.summary =
@@ -232,6 +335,11 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
     private fun toast(text: String) {
         context?.let { Toast.makeText(it, text, Toast.LENGTH_SHORT).show() }
     }
+
+    /** 停顿时长说明行：写出当前值 + 两侧的后果，让用户知道往哪边调。 */
+    private fun pauseSummary(v: Int) = "抬笔后等 ${v} 毫秒再识别 · 太小切断连笔，太大显得卡"
+
+    private fun penSummary(v: Int) = "笔迹粗细 ${v} dp"
 
     companion object {
         /** 「如何使用」弹窗全文：用法 + 致谢与开源（与语音设置页风格一致）。 */

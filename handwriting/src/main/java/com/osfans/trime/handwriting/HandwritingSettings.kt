@@ -13,8 +13,20 @@ object HandwritingSettings {
     /** 模型是否放使用者资料夹；路径由 app 层写入（本模块不依赖 app 的 UserDataManager）。 */
     private const val KEY_USE_USER_DIR = "use_user_data_dir"
     private const val KEY_USER_DIR_PATH = "user_dir_path"
+    private const val KEY_PAUSE_MS = "pause_ms"
+    private const val KEY_PEN_WIDTH_DP = "pen_width_dp"
     private const val LEGACY_PREFS_NAME = "local_voice"
     private const val LEGACY_KEY_ENABLED = "handwriting_enabled"
+
+    // 抬笔后等多久才识别：太短会把连笔切断，太长显得卡。
+    const val MIN_PAUSE_MS = 100
+    const val MAX_PAUSE_MS = 3000
+    const val DEFAULT_PAUSE_MS = 500
+
+    // 笔迹粗细（dp）：只影响书写区显示，不参与识别输入。
+    const val MIN_PEN_WIDTH_DP = 1
+    const val MAX_PEN_WIDTH_DP = 16
+    const val DEFAULT_PEN_WIDTH_DP = 3
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -62,4 +74,24 @@ object HandwritingSettings {
     /** 用 commit 落盘：:hw_infer 子进程要跨进程读同一份 prefs，apply 的异步写盘会有竞态。 */
     fun setUserDirPath(context: Context, path: String): Boolean =
         prefs(context).edit().putString(KEY_USER_DIR_PATH, path).commit()
+
+    /** 抬笔后等多久才识别（毫秒），范围 [MIN_PAUSE_MS, MAX_PAUSE_MS]，默认 [DEFAULT_PAUSE_MS]。 */
+    fun pauseMs(context: Context): Int =
+        prefs(context).getInt(KEY_PAUSE_MS, DEFAULT_PAUSE_MS)
+            .coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS)
+
+    fun setPauseMs(context: Context, value: Int) =
+        prefs(context).edit()
+            .putInt(KEY_PAUSE_MS, value.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS))
+            .apply()
+
+    /** 笔迹粗细（dp），范围 [MIN_PEN_WIDTH_DP, MAX_PEN_WIDTH_DP]，默认 [DEFAULT_PEN_WIDTH_DP]。 */
+    fun penWidthDp(context: Context): Int =
+        prefs(context).getInt(KEY_PEN_WIDTH_DP, DEFAULT_PEN_WIDTH_DP)
+            .coerceIn(MIN_PEN_WIDTH_DP, MAX_PEN_WIDTH_DP)
+
+    fun setPenWidthDp(context: Context, value: Int) =
+        prefs(context).edit()
+            .putInt(KEY_PEN_WIDTH_DP, value.coerceIn(MIN_PEN_WIDTH_DP, MAX_PEN_WIDTH_DP))
+            .apply()
 }

@@ -153,6 +153,21 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
             }
         }
 
+    /**
+     * 「导航栏背景」开关本身只写 prefs，evaluate() 原本只在配色/主题变化时触发，
+     * 单独改这个开关不会重绘导航栏。这里监听其变化后立即重新评估。
+     */
+    @Keep
+    private val onNavbarBackgroundChange =
+        PreferenceDelegate.OnChangeListener<Any> { _, _ ->
+            ContextCompat.getMainExecutor(this).execute {
+                val scope = themeScope ?: return@execute
+                window.window?.let {
+                    navBarManager.evaluate(it, inputDeviceManager.useVirtualKeyboard, scope.colors)
+                }
+            }
+        }
+
     private fun postJob(
         scope: CoroutineScope,
         block: suspend () -> Unit,
@@ -213,6 +228,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
                 ThemeManager.init(resources.configuration)
                 ThemeManager.addOnChangedListener(onThemeChangeListener)
                 ColorManager.addOnChangedListener(onColorChangeListener)
+                ThemeManager.prefs.navbarBackground.registerOnChangeListener(onNavbarBackgroundChange)
             }
         }
         InputFeedbackManager.init(this)
@@ -353,6 +369,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         prefs.candidates.unregisterOnChangeListener(recreateCandidatesViewListener)
         ThemeManager.removeOnChangedListener(onThemeChangeListener)
         ColorManager.removeOnChangedListener(onColorChangeListener)
+        ThemeManager.prefs.navbarBackground.unregisterOnChangeListener(onNavbarBackgroundChange)
         super.onDestroy()
         unregisterReceiver(rimeIntentReceiver)
         RimeDaemon.destroySession(javaClass.name)

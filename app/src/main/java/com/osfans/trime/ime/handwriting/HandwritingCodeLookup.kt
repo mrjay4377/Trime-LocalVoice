@@ -44,9 +44,19 @@ object HandwritingCodeLookup {
 
     private const val ASSET_PREFIX = "asset:"
 
-    /** 联想词索引上限：避免超大词库把 IME 进程内存吃满。 */
-    private const val MAX_PHRASES = 120_000
-    private const val MAX_PER_CHAR = 48
+    /** 联想词索引上限：避免超大词库把 IME 进程内存吃满（仅作兜底，实际按每首字裁剪）。 */
+    private const val MAX_PHRASES = 400_000
+    private const val MAX_PER_CHAR = 64
+
+    /**
+     * 用户码表词组权重：取其「中等偏上」而非碾压值。联想词首屏应按常用度（essay 词频）
+     * 排序，用户码表里的生僻自造词若给到碾压权重，会把「中国」这类高频常用词挤出
+     * 每首字 64 个名额。给一个介于中频与高频之间的固定值，既不埋没用户词，又保住常用词。
+     */
+    private const val DICT_PHRASE_WEIGHT = 80_000
+
+    /** essay.txt 词频表只索引达到该频率的词组，过滤冷僻词、控制内存与首屏质量。 */
+    private const val ESSAY_MIN_FREQ = 30
 
     /**
      * 内置「方案 → 主词库」映射（参照 CyIME 共享码表固定枚举）：
@@ -177,7 +187,12 @@ object HandwritingCodeLookup {
         val asset = runCatching { context.assets.open("shared/$dict") != null }.getOrDefault(false)
         val map = dictionary(context, id).orEmpty()
         val sample = map.entries.firstOrNull()?.let { "${it.key}=${it.value}" } ?: "无"
-        return "码源=$id 字典=$dict 部署=$present assets=$asset 字=${map.size} 样例=$sample"
+        // 联想词索引诊断：确认高频词是否成功入索引（如「中」→中国），便于定位「联想不出常用词」。
+        val assoc = if (phrasesReady) {
+            val zhong = associations('中', 6).joinToString("/")
+            "联想=${phraseIndex.values.sumOf { it.size }} 中=[$zhong]"
+        } else "联想=预热中"
+        return "码源=$id 字典=$dict 部署=$present assets=$asset 字=${map.size} 样例=$sample $assoc"
     }
 
     /** 后台预热：首次出候选前把选中字典读进内存，避免在主线程解析几 MB 文本。 */
@@ -581,59 +596,135 @@ object HandwritingCodeLookup {
         return out
     }
 
-    /** 建联想词索引：从所有已部署字典的词组行里按首字归集，短词优先。 */
+    /**
+     * 建联想词索引：词组来自两处——
+     *  1) 已部署字典的词组行（用户自定义/五笔词组等）；
+     *  2) Rime 的 essay.txt 高频词频表（内置 assets 或部署目录）。项目自带的 luna_pinyin
+     *     是单字码表、没有词组行，单靠它「写中」联不出「中国」；essay 里有海量常用词组。
+     * essay 是繁体优先（「中國」174824），用 opencc 的 TSCharacters（繁→简）转成「中国」
+     * 后入索引，简繁两种写法都收，保证简体方案下也能联想到。按词频降序排，高频常用词优先。
+     */
     private fun buildPhraseIndex(context: Context) {
         val dirs = roots(context).filter { it.isDirectory }
+        // 首字 -> (词组 -> 权重)。边收集边按权重有界裁剪：每个首字只留权重最高的
+        // MAX_PER_CHAR 个。这样「中国」这类高频词绝不会被 File 顺序靠前的冷僻词挤掉，
+        // 且内存恒定（首字数 × MAX_PER_CHAR），不再需要全局截断。
+        // 用户码表词组权重 DICT_PHRASE_WEIGHT > essay 最高词频，体现对用户词库的尊重。
+        val bucket = HashMap<Char, HashMap<String, Int>>()
+
+        fun add(word: String, weight: Int) {
+            if (word.length !in 2..6 || !word.all { it.code in 0x3400..0x9FFF }) return
+            val m = bucket.getOrPut(word[0]) { HashMap() }
+            val prev = m[word]
+            if (prev != null) {
+                if (weight > prev) m[word] = weight
+                return
+            }
+            if (m.size < MAX_PER_CHAR) {
+                m[word] = weight
+                return
+            }
+            // 已满：找出当前权重最低者，新词权重更高才替换它。
+            var lowestWord: String? = null
+            var lowest = Int.MAX_VALUE
+            for ((w, f) in m) {
+                if (f < lowest) { lowest = f; lowestWord = w }
+            }
+            if (lowestWord != null && weight > lowest) {
+                m.remove(lowestWord)
+                m[word] = weight
+            }
+        }
+
+        // 1) 已部署字典的词组行（尊重用户码表里的词组，但不让它挤掉 essay 高频常用词）。
         val dictFiles = ArrayList<File>()
         for (dir in dirs) {
             runCatching {
-                dir
-                    .walkTopDown()
-                    .maxDepth(3)
+                dir.walkTopDown().maxDepth(3)
                     .filter { it.isFile && it.name.endsWith(".dict.yaml", ignoreCase = true) }
                     .forEach { f -> dictFiles += f }
             }
         }
-
         val seenNames = HashSet<String>()
-        val perChar = HashMap<Char, LinkedHashSet<String>>()
-        var total = 0
         for (f in dictFiles) {
-            if (total >= MAX_PHRASES) break
             if (!seenNames.add(f.name)) continue
             runCatching {
                 f.useLines { lines ->
                     var inTable = false
                     for (raw in lines) {
-                        if (total >= MAX_PHRASES) break
-                        if (raw.startsWith("...")) {
-                            inTable = true
-                            continue
-                        }
+                        if (raw.startsWith("...")) { inTable = true; continue }
                         if (!inTable) {
-                            if (hasEntry(raw) || phraseFromLine(raw) != null) {
-                                inTable = true
-                            } else {
-                                continue
-                            }
+                            if (hasEntry(raw) || phraseFromLine(raw) != null) inTable = true else continue
                         }
-                        val word = phraseFromLine(raw) ?: continue
-                        val set = perChar.getOrPut(word[0]) { LinkedHashSet<String>() }
-                        if (set.size >= MAX_PER_CHAR) continue
-                        if (set.add(word)) total++
+                        phraseFromLine(raw)?.let { add(it, DICT_PHRASE_WEIGHT) }
                     }
                 }
             }
         }
 
-        val result = HashMap<Char, List<String>>(perChar.size)
-        for ((ch, set) in perChar) {
-            // sortedBy 是稳定排序，同长度内保持字典原有顺序。
-            result[ch] = set.sortedBy { it.length }
+        // 2) essay.txt 高频词频表：部署目录 + assets 内置都读（合并去重按权重），
+        //    繁→简转换后简繁都入索引。双源保证即使用户部署目录缺 essay 也能拿到内置词表。
+        val t2s = loadTraditionalToSimplified(context)
+        val essayOpeners = ArrayList<() -> InputStream?>()
+        for (dir in dirs) {
+            val f = File(dir, "essay/essay.txt")
+            if (f.isFile) essayOpeners += { runCatching { f.inputStream() }.getOrNull() }
+        }
+        essayOpeners += { runCatching { context.assets.open("shared/essay.txt") }.getOrNull() }
+        for (opener in essayOpeners) {
+            runCatching {
+                opener()?.use { input ->
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).useLines { lines ->
+                        for (raw in lines) {
+                            val cols = columns(raw) ?: continue
+                            val word = cols.first
+                            if (word.length !in 2..6 || !word.all { it.code in 0x3400..0x9FFF }) continue
+                            val w = cols.second.toIntOrNull() ?: 0
+                            if (w < ESSAY_MIN_FREQ) continue
+                            add(word, w)
+                            // 繁体词组转简体：首字可能变化（國→国），以简体首字另立索引。
+                            val simp = simplify(word, t2s)
+                            if (simp != word) add(simp, w)
+                        }
+                    }
+                }
+            }
+        }
+
+        val result = HashMap<Char, List<String>>(bucket.size)
+        for ((ch, m) in bucket) {
+            // 权重降序；同权重短词优先；再按词本身排序保证稳定。
+            result[ch] = m.entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }
+                    .thenBy { it.key.length }.thenBy { it.key })
+                .map { it.key }
         }
         phraseIndex.clear()
         phraseIndex.putAll(result)
     }
+
+    /** 读 opencc TSCharacters.txt（繁→单简）建字符映射；资产缺失时返回空表。 */
+    private fun loadTraditionalToSimplified(context: Context): Map<Char, Char> {
+        val out = HashMap<Char, Char>()
+        runCatching {
+            context.assets.open("shared/opencc/TSCharacters.txt").use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).useLines { lines ->
+                    for (raw in lines) {
+                        if (raw.startsWith("#") || raw.isEmpty()) continue
+                        val cols = columns(raw) ?: continue
+                        // 格式：繁<TAB>简 [简...]；一个繁体字可能对应多个简体，取第一个。
+                        if (cols.first.length == 1 && cols.second.isNotEmpty()) {
+                            out.putIfAbsent(cols.first[0], cols.second[0])
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun simplify(word: String, t2s: Map<Char, Char>): String =
+        if (t2s.isEmpty()) word else word.map { t2s[it] ?: it }.joinToString("")
 
     /** 从一行字典正文里取出词组（2..6 个汉字），兼容反序码表。 */
     private fun phraseFromLine(line: String): String? {

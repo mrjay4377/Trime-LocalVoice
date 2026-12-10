@@ -353,6 +353,8 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
             if (luminance(inkBg) > 0.5) 0xEB212121.toInt() else 0xEBF7F7F9.toInt(),
             if (luminance(inkBg) > 0.5) 0x28808080.toInt() else 0x28C0C4CC.toInt(),
         )
+        // 笔宽在设置页可调（1–16 dp，默认 3）：面板每次打开重建视图，改完重进即生效。
+        inkView.setPenWidthDp(HandwritingSettings.penWidthDp(context).toFloat())
 
         // 右侧竖列：撤销 / 清空 / 删除，三个等分高度。整列占 1 份权重，与「换行」键同宽。
         val rightColumn =
@@ -667,13 +669,15 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
         }
     }
 
-    /** 抬笔后防抖 320ms 再识别，推理通过 AIDL 交给 :hw_infer 子进程。 */
+    /** 抬笔后防抖再识别，推理通过 AIDL 交给 :hw_infer 子进程。
+     *  防抖时长在设置页可调（100–3000 ms，默认 500），改完重进面板即生效。 */
     private fun scheduleRecognize() {
         if (!modelReady) return
+        val pauseMs = HandwritingSettings.pauseMs(context).toLong()
         recognizeJob?.cancel()
         recognizeJob =
             scope.launch {
-                delay(320)
+                delay(pauseMs)
                 val snapshot = withContext(Dispatchers.Main) { inkView.snapshot() }
                 if (snapshot.isEmpty()) return@launch
 
@@ -795,17 +799,20 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
 
     /** 点候选（主候选栏或展开候选窗）：上屏、清笔迹，随后显示联想词。 */
     private fun commitFromCandidate(text: String) {
-        // CyIME 式「补完」：上一次的已上屏文本是 prefix。
-        // 若本次候选以它开头（如 lastCommitted="叶"、text="叶子"），说明是补完该词：
-        // 需把编辑器里刚上的 prefix 替换成完整词（先删 prefix 再 commit 整词），
-        // 绝不能整词追加——否则 prefix + 整词 会变成「叶叶子」。
+        // CyIME 式「补完」：联想词永远以「上一次上屏词的末字」为锚点生成（见 associations 的
+        // anchor=末字），所以补完基准必须是末字，而不是整个 lastCommitted。
+        // 反例：上次上了「中国」，下一批联想以末字「国」为锚给出「国内」；
+        //   - 若拿整词「中国」判断，"国内".startsWith("中国")=false → 走追加 → 「中国国内」国字重复（BUG）。
+        //   - 拿末字「国」判断，命中补完 → 删掉光标前那 1 个「国」再上「国内」→ 「中国内」，不重复。
+        // 因此这里固定删末字 1 个字符，与 anchor 长度一致。
         val prefix = lastCommitted
-        val isCompletion = text.startsWith(prefix) && prefix.isNotEmpty()
+        val anchor = prefix.lastOrNull()
+        val isCompletion = anchor != null && text.startsWith(anchor)
         val result =
             runCatching {
                 if (isCompletion) {
                     val ic = service.currentInputConnection
-                    ic?.deleteSurroundingText(prefix.length, 0)
+                    ic?.deleteSurroundingText(1, 0)
                     service.commitText(text)
                 } else {
                     service.commitText(text)
@@ -824,8 +831,8 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
         val rawWords = HandwritingCodeLookup.associations(committedLast)
         val words = rawWords.filter { it != text }
         Timber.tag("HwAssoc").w(
-            "assoc commit=%s prefix=%s completion=%b anchor=%s raw=%d kept=%d head=%s",
-            text, prefix, isCompletion, committedLast, rawWords.size, words.size, words.take(8),
+            "assoc commit=%s prefix=%s anchor=%s completion=%b raw=%d kept=%d head=%s",
+            text, prefix, anchor, isCompletion, rawWords.size, words.size, words.take(8),
         )
         val arr = words.map { CandidateProto(it, "", "") }.toTypedArray()
         HandwritingCandidateBridge.publish(arr)
