@@ -130,6 +130,12 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
      */
     private var lastCommitted: String = ""
 
+    /**
+     * 当前候选栏是否为「联想批次」（上屏某字后按末字联想出的后续单字）。
+     * 联想批次点选的是单个后续字，直接上屏、不走补完替换；识别批次才需要补完逻辑。
+     */
+    private var associationMode: Boolean = false
+
     private lateinit var inkView: HandwritingInkView
     private lateinit var statusView: TextView
     private lateinit var bottomHost: FrameLayout
@@ -536,6 +542,7 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
         // 符号/数字直接上屏会改变光标前内容：旧的补完前缀已失效，必须重置，
         // 否则随后点联想词会误删刚上屏的字符。
         lastCommitted = ""
+        associationMode = false
         runCatching { service.commitText(text) }
             .onFailure { t -> Timber.w(t, "handwriting: commit char failed") }
     }
@@ -543,6 +550,7 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
     private fun deleteChar() {
         // 删除键移除了光标前的字：补完前缀不再紧贴光标，重置以免点联想词时误删正文。
         lastCommitted = ""
+        associationMode = false
         runCatching { service.currentInputConnection?.deleteSurroundingText(1, 0) }
             .onFailure { t -> Timber.w(t, "handwriting: delete char failed") }
     }
@@ -550,6 +558,7 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
     private fun clearInk() {
         runCatching { inkView.clear() }
         lastCommitted = ""
+        associationMode = false
         HandwritingCandidateBridge.publish(emptyArray())
         refreshMainBar()
         safeStatus("")
@@ -609,6 +618,7 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
             // 展开候选窗让位（suspended）时候选栏与补完词仍保留，lastCommitted 必须一起保留，
             // 否则收起回来点联想词会因 prefix 丢失而直接追加，产生「叶叶子」叠词。
             lastCommitted = ""
+            associationMode = false
             scope.cancel()
             unbindInference()
         }
@@ -770,6 +780,7 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
         // 新一笔识别结果覆盖候选栏：上一段补完基准失效，重置 lastCommitted，
         // 避免把旧 prefix 误当成本次候选的前缀做替换。
         lastCommitted = ""
+        associationMode = false
         publishToMainBar(list)
         safeStatus("")
     }
@@ -799,15 +810,15 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
 
     /** 点候选（主候选栏或展开候选窗）：上屏、清笔迹，随后显示联想词。 */
     private fun commitFromCandidate(text: String) {
-        // CyIME 式「补完」：联想词永远以「上一次上屏词的末字」为锚点生成（见 associations 的
-        // anchor=末字），所以补完基准必须是末字，而不是整个 lastCommitted。
-        // 反例：上次上了「中国」，下一批联想以末字「国」为锚给出「国内」；
-        //   - 若拿整词「中国」判断，"国内".startsWith("中国")=false → 走追加 → 「中国国内」国字重复（BUG）。
-        //   - 拿末字「国」判断，命中补完 → 删掉光标前那 1 个「国」再上「国内」→ 「中国内」，不重复。
-        // 因此这里固定删末字 1 个字符，与 anchor 长度一致。
+        // 联想批次：候选栏显示的是「锚点之后的后续单字」（见 publishAssociations），
+        // 直接上屏这个单字即可，锚点天然变成刚上的字，不需要也不允许补完替换。
+        //   「中」上屏 → 联想显示「国/的/间」→ 点「国」上屏 → 编辑器「中国」，
+        //   下一批以「国」为锚 → 显示「内/家」→ 点「内」→「中国内」。全程无整词重复。
+        // 识别批次：保留 CyIME 式补完——候选以 lastCommitted 末字开头时替换该末字，避免整词追加重复。
+        val isAssoc = associationMode
         val prefix = lastCommitted
         val anchor = prefix.lastOrNull()
-        val isCompletion = anchor != null && text.startsWith(anchor)
+        val isCompletion = !isAssoc && anchor != null && text.startsWith(anchor)
         val result =
             runCatching {
                 if (isCompletion) {
@@ -825,19 +836,32 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
             return
         }
         runCatching { inkView.clear() }
-        // 联想词以「本词末字」为首字继续给下一段联想；保留补完词（点上屏走上面的替换分支），
-        // 只滤掉「==text」自重复项。
-        val committedLast = text.lastOrNull()
-        val rawWords = HandwritingCodeLookup.associations(committedLast)
-        val words = rawWords.filter { it != text }
-        Timber.tag("HwAssoc").w(
-            "assoc commit=%s prefix=%s anchor=%s completion=%b raw=%d kept=%d head=%s",
-            text, prefix, anchor, isCompletion, rawWords.size, words.size, words.take(8),
-        )
-        val arr = words.map { CandidateProto(it, "", "") }.toTypedArray()
+        publishAssociations(text.lastOrNull())
+        safeStatus("")
+    }
+
+    /**
+     * 以 [anchor] 为锚生成联想候选：只显示「后续单字」——每个联想词去掉首字（锚点）
+     * 后的第一个汉字，去重、过滤空。点选时直接上屏该单字，锚点随之上移。
+     */
+    private fun publishAssociations(anchor: Char?) {
+        val rawWords = HandwritingCodeLookup.associations(anchor)
+        // 只保留锚点之后的第一个字，单字去重保序；过滤掉与锚点相同者（自重复）。
+        val singles = LinkedHashSet<Char>()
+        for (word in rawWords) {
+            if (word.length >= 2) {
+                val next = word[1]
+                if (next != anchor && next.code in 0x3400..0x9FFF) singles.add(next)
+            }
+        }
+        val arr = singles.map { CandidateProto(it.toString(), "", "") }.toTypedArray()
+        associationMode = true
         HandwritingCandidateBridge.publish(arr)
         refreshMainBar()
-        safeStatus("")
+        Timber.tag("HwAssoc").w(
+            "assoc anchor=%s raw=%d singles=%d head=%s",
+            anchor, rawWords.size, singles.size, singles.take(8),
+        )
     }
 
     /** 把 native / 模型初始化的真实异常显示出来，不再只给一句「请检查目录」。 */

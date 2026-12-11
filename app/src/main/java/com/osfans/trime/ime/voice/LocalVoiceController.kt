@@ -30,6 +30,16 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * 在主线程执行清理；调用方已在主线程时立即同步执行，不排队。
+     * 会话开始/结束时的 composing 与 stabilizer 清理必须与引擎启停同步——之前一律 main.post
+     * 异步排队，快速连按语音键时新会话的 onPartial 可能抢在清理前落地，旧会话残留的落定前缀
+     * 与 composing 尾部会叠加到新结果上，表现为「识别错乱 / 重复上次的文字」。
+     */
+    private inline fun runOnMainNow(noinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
+    }
+
     private class Session(
         val familyId: String,
         val keepAudio: Boolean,
@@ -157,7 +167,9 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
     fun start(lockMode: Boolean = false): Boolean {
         cancel()
         publishRecording(false)
-        main.post {
+        // 同步清理：必须在下面 engine.start() 之前把上一会话的 composing/落定前缀与
+        // stabilizer 状态清零，否则新会话首批 partial 会把旧文字当成自己的前缀继续累积。
+        runOnMainNow {
             stabilizer.reset()
             onLevelChanged?.invoke(0f)
             service.cancelVoiceComposing()
@@ -622,7 +634,8 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
         publishRecording(false)
         publishRecognizing(false)
         // 结果成功上屏后 voiceComposingActive 已置 false，这里只清理「取消 / 失败」残留的半句话。
-        main.post { service.cancelVoiceComposing() }
+        // 同步撤销：避免新会话已经开始写 composing 后才撤销到新文字上。
+        runOnMainNow { service.cancelVoiceComposing() }
         session.finished = true
         session.watchdog?.cancel()
         session.timeoutJob?.cancel()
