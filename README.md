@@ -6,17 +6,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # 同文输入法 · 本地语音版
 
-基于 [Trime](https://github.com/osfans/trime) / [Rime](https://github.com/rime) 的 Android 输入法增强版。在完整保留方案、词库与 YAML 主题生态的基础上，加入**离线本地语音识别**、悬浮键盘与单手模式等能力。
+基于 [Trime](https://github.com/osfans/trime) / [Rime](https://github.com/rime) 的 Android 输入法增强版。在完整保留方案、词库与 YAML 主题生态的基础上，加入**离线本地语音识别**、**离线手写**、**悬浮键盘**等能力。所有识别与推理均在本地完成，不联网上传音频或手写轨迹。
 
 > **全程以开源代码 + AI 编写**
 > 本仓库全部代码均源自开源项目；本分支的每一行改动都在 AI 对话中编写、编译、重签与验证。源码完全公开。
 
 ## 特性
 
-- **离线本地语音识别**：内置 sherpa-onnx 离线整段 / 原生流式双引擎，模型本地加载与推理，不联网上传音频
-- **悬浮键盘**：透明 IME 窗口 + 触摸穿透，支持长按顶部整条或四向箭头把手拖动、下角条缩放；编码栏与软光标跟随卡片
+- **离线本地语音识别**：内置 sherpa-onnx 离线整段 / 原生流式双引擎，模型本地加载与推理，不联网上传音频；支持长按空格语音、锁定语音、神经自动标点、简繁转换，多套模型一键下载（国内 CNB 直连）
+- **离线手写识别**：内置 StrokeTransformer 轻量模型（约 2.1 MB），支持单字 / 叠写、停顿时长与笔宽可调、模型存放位置自定义；单字联想按词频权重排序并含常用标点
+- **选中文本离线翻译**：输入框选中一段文字即可离线中 ⇄ 英互译并替换上屏，基于 Foxlet / Bergamot，全程不联网
+- **悬浮键盘**：透明 IME 窗口 + 触摸穿透，支持长按顶部整条或四向箭头把手拖动、下角条缩放；编码栏与软光标跟随卡片，透明度 / 位置横竖屏独立记忆
 - **单手键盘**：以屏幕短边为基准约束宽度，窄 / 标准 / 宽三档可调；横屏与宽屏设备自动降级为普通布局
 - **模式图标**：工具栏在悬浮 / 单手开启时显示对应图标，点击即返回普通键盘（顺序：四向箭头把手 → 更多 → 模式图标）
+- **设置即时生效**：主题跟随系统昼夜、导航栏背景等偏好项改动后立即刷新，无需重启
 - **Rime 生态**：方案、词库、YAML 主题等上游能力完整保留
 
 ## 下载与分支
@@ -71,7 +74,7 @@ python scripts/repack_apk.py <unsigned.apk> <signed.apk>   # zipalign + debug �
 | [说点啥 BiBi Keyboard](https://github.com/BryceWG/BiBi-Keyboard) | BryceWG | 语音识别方法移植：引擎抽象、录音、模型目录、下载安装、ZIP 导入；离线模型包来源 | Apache-2.0 |
 | [咩版 trime-mie](https://github.com/qxm888/trime-mie) / CatTrime | 各自作者 | 语音设置交互、模型规格与下载源；悬浮键盘缩放角条外观与手势 | Apache-2.0 / GPL-3.0 |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | k2-fsa | 本地推理引擎；SenseVoice / Paraformer / Zipformer / X-ASR 等模型架构 | Apache-2.0 |
-| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Microsoft | sherpa-onnx 底层推理运行时（随 AAR 附带，1.28.2） | MIT |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Microsoft | sherpa-onnx 底层推理运行时（AAR 内已替换为官方 1.28.0 完整版） | MIT |
 | [Foxlet Translate](https://github.com/yinvoke/foxlet-translate) | yinvoke | 离线翻译；底层 Bergamot / Marian 与 Mozilla Firefox Translations 官方模型 | MIT / MPL-2.0 |
 
 ### 离线手写
@@ -80,7 +83,7 @@ python scripts/repack_apk.py <unsigned.apk> <signed.apk>   # zipalign + debug �
 | --- | --- | --- | --- |
 | [ochwpro](https://github.com/ximeiorg/ochwpro) | Xime（ximeiorg） | StrokeTransformer 手写识别模型；叠写切分算法参考其 stroke_segmenter.py；模型经 [ModelScope](https://www.modelscope.cn/models/bikeand/ochwpro) 分发（INT8 约 2.1 MB） | MIT |
 | [CyIME](https://github.com/Cyletix/CyIME) | Cyletix | 手写模型与字表共用来源之一（本实现未使用其公式手写模型） | 见各项目 |
-| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Microsoft | 手写推理运行时（独立 1.29.0 构建，与语音运行时版本隔离） | MIT |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Microsoft | 手写推理运行时（与语音共用同一份官方 1.28.0 完整 core，v118 起不再重复打包） | MIT |
 
 ### 应用与界面依赖
 
