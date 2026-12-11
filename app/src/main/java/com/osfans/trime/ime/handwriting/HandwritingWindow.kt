@@ -841,26 +841,26 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
     }
 
     /**
-     * 以 [anchor] 为锚生成联想候选：只显示「后续单字」——每个联想词去掉首字（锚点）
-     * 后的第一个汉字，去重、过滤空。点选时直接上屏该单字，锚点随之上移。
+     * 以 [anchor] 为锚生成联想候选：只显示「后续单字」，点选时直接上屏该单字，锚点随之上移。
+     *
+     * 排序：汉字候选按「该字作为锚点后继的累计权重」降序（见 associationNextChars），
+     * 因此「中」→「国」（来自高频词「中国」）稳居首位，而非被冷僻字的首现顺序抢占。
+     * 标点：词表本身为纯汉字，联想不到标点，故在汉字候选末尾追加一组常用标点白名单。
      */
     private fun publishAssociations(anchor: Char?) {
-        val rawWords = HandwritingCodeLookup.associations(anchor)
-        // 只保留锚点之后的第一个字，单字去重保序；过滤掉与锚点相同者（自重复）。
-        val singles = LinkedHashSet<Char>()
-        for (word in rawWords) {
-            if (word.length >= 2) {
-                val next = word[1]
-                if (next != anchor && next.code in 0x3400..0x9FFF) singles.add(next)
-            }
-        }
+        // 汉字候选：已按累计权重降序、去重（Map key）；仅滤掉与锚点相同的自重复字。
+        val hanzi = HandwritingCodeLookup.associationNextChars(anchor)
+            .filter { it != anchor && it.code in 0x3400..0x9FFF }
+        // 标点在汉字之后追加，避免挤占高频汉字候选；LinkedHashSet 去重保序。
+        val singles = LinkedHashSet<Char>(hanzi)
+        for (p in ASSOCIATION_PUNCTUATION) singles.add(p)
         val arr = singles.map { CandidateProto(it.toString(), "", "") }.toTypedArray()
         associationMode = true
         HandwritingCandidateBridge.publish(arr)
         refreshMainBar()
         Timber.tag("HwAssoc").w(
-            "assoc anchor=%s raw=%d singles=%d head=%s",
-            anchor, rawWords.size, singles.size, singles.take(8),
+            "assoc anchor=%s hanzi=%d total=%d head=%s",
+            anchor, hanzi.size, singles.size, singles.take(8),
         )
     }
 
@@ -888,6 +888,10 @@ class HandwritingWindow(di: DI) : BoardWindow.NoBarBoardWindow(di) {
         if (abs(luminance(text) - luminance(bg)) > 0.32) text else contrastText(bg)
 
     companion object {
+        /** 单字联想候选末尾追加的常用标点（词表无带标点的词组，故在此显式补充）。 */
+        private val ASSOCIATION_PUNCTUATION =
+            charArrayOf('，', '。', '！', '？', '：', '、', '；', '”', '）')
+
         private val SYMBOLS =
             listOf(
                 "，", "。", "？", "！", "、", "；", "：", "“", "”", "‘", "’",

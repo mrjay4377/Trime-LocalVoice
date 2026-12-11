@@ -102,8 +102,16 @@ object HandwritingCodeLookup {
     @Volatile private var cachedSources: List<HandwritingCodeSource>? = null
     private val maps = HashMap<String, Map<Char, String>>()
 
-    /** 联想词索引：首字 -> 词组（短词优先、同长度保持字典顺序）。 */
+    /** 联想词索引：首字 -> 词组（按词频降序）。 */
     private val phraseIndex = HashMap<Char, List<String>>()
+
+    /**
+     * 单字联想索引：首字 -> (后续单字 -> 累计权重)。
+     * 与 phraseIndex 同批构建：把每个联想词的权重累加到其「首字→第二字」二元组的后续字上，
+     * 使「中」的联想候选中「国」（来自 中国 174824）稳居首位，而不是被 64 个词里
+     * 首现顺序靠前的冷僻字抢占。词表本身全是汉字，标点另行在发布层追加。
+     */
+    private val nextCharWeight = HashMap<Char, HashMap<Char, Int>>()
 
     @Volatile private var phrasesReady = false
 
@@ -117,6 +125,7 @@ object HandwritingCodeLookup {
         synchronized(this) { cachedSources = null }
         synchronized(phraseIndex) {
             phraseIndex.clear()
+            nextCharWeight.clear()
             phrasesReady = false
             phrasesBuilding = false
         }
@@ -190,7 +199,8 @@ object HandwritingCodeLookup {
         // 联想词索引诊断：确认高频词是否成功入索引（如「中」→中国），便于定位「联想不出常用词」。
         val assoc = if (phrasesReady) {
             val zhong = associations('中', 6).joinToString("/")
-            "联想=${phraseIndex.values.sumOf { it.size }} 中=[$zhong]"
+            val singles = associationNextChars('中', 8).joinToString("")
+            "联想=${phraseIndex.values.sumOf { it.size }} 中=[$zhong] 单字=[$singles]"
         } else "联想=预热中"
         return "码源=$id 字典=$dict 部署=$present assets=$asset 字=${map.size} 样例=$sample $assoc"
     }
@@ -224,6 +234,25 @@ object HandwritingCodeLookup {
         if (anchor == null || !phrasesReady || phrasesBuilding) return emptyList()
         return synchronized(phraseIndex) {
             phraseIndex[anchor]?.take(limit).orEmpty()
+        }
+    }
+
+    /**
+     * 单字联想的「后续单字」，按该字作为锚点后继的累计权重降序。
+     * 例如「中」→「国」来自高频词「中国」，累计权重远高于冷僻字，稳定排首位。
+     * 词表本身为纯汉字；常用标点由发布层（publishAssociations）在末尾追加。
+     */
+    fun associationNextChars(
+        anchor: Char?,
+        limit: Int = 24,
+    ): List<Char> {
+        if (anchor == null || !phrasesReady || phrasesBuilding) return emptyList()
+        return synchronized(phraseIndex) {
+            val m = nextCharWeight[anchor] ?: return emptyList()
+            m.entries
+                .sortedByDescending { it.value }
+                .take(limit)
+                .map { it.key }
         }
     }
 
@@ -605,6 +634,7 @@ object HandwritingCodeLookup {
      * 后入索引，简繁两种写法都收，保证简体方案下也能联想到。按词频降序排，高频常用词优先。
      */
     private fun buildPhraseIndex(context: Context) {
+        nextCharWeight.clear()
         val dirs = roots(context).filter { it.isDirectory }
         // 首字 -> (词组 -> 权重)。边收集边按权重有界裁剪：每个首字只留权重最高的
         // MAX_PER_CHAR 个。这样「中国」这类高频词绝不会被 File 顺序靠前的冷僻词挤掉，
@@ -614,6 +644,10 @@ object HandwritingCodeLookup {
 
         fun add(word: String, weight: Int) {
             if (word.length !in 2..6 || !word.all { it.code in 0x3400..0x9FFF }) return
+            // 单字联想索引：无论该词是否进入 64 词桶，都把权重累加到「首字→第二字」。
+            // 这样「国」作为「中」的后续字，累计了中国/国家/中国话等所有词的权重，排序最准。
+            val next = nextCharWeight.getOrPut(word[0]) { HashMap() }
+            next[word[1]] = (next[word[1]] ?: 0) + weight
             val m = bucket.getOrPut(word[0]) { HashMap() }
             val prev = m[word]
             if (prev != null) {
