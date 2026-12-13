@@ -58,3 +58,7 @@
 -keep class io.github.yinvoker.foxlet.NativeBridge { *; }
 -keep class io.github.yinvoker.foxlet.JniRuntime { *; }
 -dontwarn io.github.yinvoker.foxlet.**
+
+# 拍照识字（PP-OCRv5）：JNI 以符号名 Java_..._OcrNative_native* 反查方法，
+# 类名/方法名必须保留，否则 native 加载后找不到入口。
+-keep class com.osfans.trime.actions.ocr.** { *; }

@@ -189,6 +189,10 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.room.paging)
     implementation(libs.androidx.viewpager2)
+    // 拍照识字（PP-OCRv5）：CameraX 负责取景/拍照，模型首次进入时从远端下载（不入 APK）。
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.flexbox)
     implementation(libs.bravh)

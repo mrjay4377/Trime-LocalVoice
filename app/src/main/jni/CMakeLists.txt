@@ -74,3 +74,13 @@ include_directories("${X11Keysym}")
 include(Rime)
 
 add_subdirectory(librime_jni)
+
+# 拍照识字（PP-OCRv5 det + rec）。复用 sherpa-onnx AAR 已打包进 APK 的官方
+# libonnxruntime.so（C API），只做 C API 调用，不引入额外 AAR，APK 的 native 体积不增加。
+# - ort_headers/：ORT 1.28.0 C API 头文件（onnxruntime_c_api.h 等 5 个，自包含）。
+# - ort-lib/<abi>/：从 sherpa-onnx-2.0.1.aar 提取的各 ABI libonnxruntime.so，仅作链接
+#   工件（DT_NEEDED=libonnxruntime.so，与 APK 内打包的同名 so 的 SONAME 一致），
+#   不在 jniLibs 下，AGP 不会二次打包。ort-lib 是生成物，不入库（见 .gitignore）。
+set(SHERPA_ONNXRUNTIME_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ort_headers")
+set(SHERPA_ONNXRUNTIME_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ort-lib/${ANDROID_ABI}")
+add_subdirectory(bamboo_ocr)

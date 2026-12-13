@@ -25,6 +25,8 @@ sealed class SwitchOptionEntry(
             FloatingKeyboard,
             Handwriting,
             TranslateSelection,
+            SpeakSelection,
+            Ocr,
         }
     }
 

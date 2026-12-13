@@ -17,6 +17,7 @@ import com.osfans.trime.ui.main.settings.GeneralSettingsFragment
 import com.osfans.trime.ui.main.settings.HandwritingSettingsFragment
 import com.osfans.trime.ui.main.settings.KeyboardSettingsFragment
 import com.osfans.trime.ui.main.settings.LocalAsrSettingsFragment
+import com.osfans.trime.ui.main.settings.OcrSettingsFragment
 import com.osfans.trime.ui.main.settings.ProfileSettingsFragment
 import com.osfans.trime.ui.main.settings.schema.SchemaListFragment
 import com.osfans.trime.ui.main.settings.theme.ThemeSettingsFragment
@@ -59,6 +60,9 @@ sealed class NavigationRoute : Parcelable {
 
     @Serializable
     data object Handwriting : NavigationRoute()
+
+    @Serializable
+    data object Ocr : NavigationRoute()
 
     @Serializable
     data object Advanced : NavigationRoute()
@@ -110,6 +114,9 @@ sealed class NavigationRoute : Parcelable {
             }
             fragment<HandwritingSettingsFragment, Handwriting> {
                 label = ctx.getString(R.string.handwriting_settings)
+            }
+            fragment<OcrSettingsFragment, Ocr> {
+                label = ctx.getString(R.string.ocr_settings)
             }
             fragment<AdvancedSettingsFragment, Advanced> {
                 label = ctx.getString(R.string.advanced)

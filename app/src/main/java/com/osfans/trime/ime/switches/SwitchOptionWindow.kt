@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.osfans.trime.R
 import com.osfans.trime.core.RimeApi
+import com.osfans.trime.actions.ocr.OcrWindow
 import com.osfans.trime.core.RimeConfig
 import com.osfans.trime.core.RimeMessage
 import com.osfans.trime.core.SchemaItem
@@ -29,6 +30,7 @@ import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
 import com.osfans.trime.ime.keyboard.KeyboardLayoutMode
 import com.osfans.trime.ime.keyboard.KeyboardLayoutState
 import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.OfflineTtsEngine
 import com.osfans.trime.ime.voice.OfflineTranslator
 import com.osfans.trime.ime.keyboard.KeyboardWindow
 import com.osfans.trime.ime.window.BoardWindow
@@ -132,6 +134,23 @@ class SwitchOptionWindow(di: DI) :
                 SwitchOptionEntry.Static.Type.TranslateSelection,
             )
         }
+        // 朗读选中文本：总开关开启且引擎可用时显示。点一下朗读编辑器里选中的文字。
+        if (
+            LocalVoiceSettings.isTtsEnabled(context) &&
+            OfflineTtsEngine.isAvailable()
+        ) {
+            entries += SwitchOptionEntry.Static(
+                context.getString(R.string.speak_selected_text),
+                0,
+                SwitchOptionEntry.Static.Type.SpeakSelection,
+            )
+        }
+        // 拍照识字：一直显示（模型首次进入时下载）。点一下进相机面板，icon 传 0 用「拍」字。
+        entries += SwitchOptionEntry.Static(
+            context.getString(R.string.ocr_photo_read),
+            0,
+            SwitchOptionEntry.Static.Type.Ocr,
+        )
         // 单手模式下才出现「键盘宽度」三档，避免普通 / 悬浮模式的宫格被无用项占满。
         if (mode.isOneHand) {
             val current = KeyboardLayoutState.oneHandWidthPercent(context)
@@ -323,6 +342,21 @@ class SwitchOptionWindow(di: DI) :
                             // 回到键盘再翻译，让用户看到选区被替换的效果。
                             returnToKeyboard()
                             commonKeyboardActionListener.translateSelectedText()
+                        }
+
+                        SwitchOptionEntry.Static.Type.SpeakSelection -> {
+                            // 朗读选中文本：回键盘后取选区朗读（不改动原文）。
+                            returnToKeyboard()
+                            commonKeyboardActionListener.speakSelectedText()
+                        }
+
+                        SwitchOptionEntry.Static.Type.Ocr -> {
+                            // 进相机面板（拍照识字）。已在面板时点它回键盘，与手写一致。
+                            if (windowManager.currentWindowIs(OcrWindow::class.java)) {
+                                windowManager.attachWindow(KeyboardWindow)
+                            } else {
+                                windowManager.attachWindow(OcrWindow(di))
+                            }
                         }
                     }
 

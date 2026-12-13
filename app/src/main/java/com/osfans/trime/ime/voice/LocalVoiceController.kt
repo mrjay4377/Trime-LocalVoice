@@ -338,6 +338,16 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
                         dismissNotice()
                         service.commitVoiceText(output) { msg -> notice(msg) }
                         if (fallbackNotice != null) notice(fallbackNotice)
+                        // 离线朗读（同包直接引用 TtsController）：一次识别只读最终上屏内容，
+                        // 译文走「翻译结果朗读」开关，原文走「识别结果朗读」开关，避免读两遍打架。
+                        // TtsController 内部再检查总开关与模型就绪。
+                        val shouldSpeak =
+                            if (output != original) {
+                                LocalVoiceSettings.isTtsOnTranslate(service)
+                            } else {
+                                LocalVoiceSettings.isTtsOnRecognize(service)
+                            }
+                        if (shouldSpeak) TtsController.speak(service, output)
                         cleanup(session)
                     }
 

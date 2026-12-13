@@ -9,6 +9,7 @@
 package com.osfans.trime.ime.voice
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +48,43 @@ object PunctuationModels {
         modelFile(context).let { it.isFile && it.length() == MODEL_SIZE }
 
     fun officialUrl(): String = BASE_URL + ZIP_NAME
+
+    /**
+     * 从本地 ZIP 导入标点模型（SAF Uri，无需存储权限）。
+     * 解压包内 model.int8.onnx（任意层级），按大小校验后原子发布到 filesDir/punct/。
+     * 阻塞调用，应在后台线程执行；成功返回 true。
+     */
+    fun importFromZip(context: Context, source: Uri): Boolean {
+        val app = context.applicationContext
+        val zip = File(app.cacheDir, "punct_import.zip")
+        val tmp = File(app.cacheDir, "punct_import_extract")
+        return try {
+            val input = app.contentResolver.openInputStream(source)
+                ?: throw IOException("无法读取所选文件")
+            input.use { ins ->
+                FileOutputStream(zip).use { out -> ins.copyTo(out, 128 * 1024) }
+            }
+            tmp.deleteRecursively()
+            check(tmp.mkdirs()) { "无法创建解压目录" }
+            extractModel(zip, tmp) {}
+            val model = File(tmp, MODEL_NAME)
+            if (!model.isFile || model.length() != MODEL_SIZE) {
+                throw IOException("标点模型校验失败：文件大小不符")
+            }
+            NeuralPunctuator.release()
+            dir(app).deleteRecursively()
+            check(dir(app).mkdirs()) { "无法创建标点模型目录" }
+            model.copyTo(File(dir(app), MODEL_NAME), overwrite = true)
+            Timber.i("punct: model imported from local zip")
+            true
+        } catch (error: Throwable) {
+            Timber.w(error, "punct: import zip failed")
+            false
+        } finally {
+            zip.delete()
+            tmp.deleteRecursively()
+        }
+    }
 
     /** 释放已加载的 native 标点器并删除模型（设置页可清空重装）。 */
     suspend fun uninstall(context: Context): Boolean {

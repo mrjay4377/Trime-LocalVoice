@@ -98,6 +98,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     NavigationRoute.Handwriting,
                 )
                 addDestinationPreference(
+                    R.string.ocr_settings,
+                    R.drawable.ic_baseline_photo_camera_24,
+                    NavigationRoute.Ocr,
+                )
+                addDestinationPreference(
                     R.string.advanced,
                     R.drawable.ic_baseline_more_horiz_24,
                     NavigationRoute.Advanced,

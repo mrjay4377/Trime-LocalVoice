@@ -25,6 +25,7 @@ import com.osfans.trime.data.theme.ThemeManager
 import com.osfans.trime.data.theme.ThemePrefs
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.keyboard.InputFeedbackManager
+import com.osfans.trime.ime.voice.TtsController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import splitties.dimensions.dp
@@ -88,6 +89,11 @@ abstract class BaseInputView(
                     }
                     menu.add(R.string.forget_this_word).setOnMenuItemClickListener {
                         rime.runIfReady { deleteCandidate(idx, global) }
+                        true
+                    }
+                    // 离线朗读候选词：用户主动长按才读，不干扰正常打字。
+                    menu.add(R.string.speak_candidate).setOnMenuItemClickListener {
+                        TtsController.speak(service, text)
                         true
                     }
                     setOnDismissListener {

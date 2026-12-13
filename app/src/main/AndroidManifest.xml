@@ -20,9 +20,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 拍照识字（PP-OCRv5）：需要相机；模型本身走远端下载，不需要额外存储权限 -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <uses-feature
         android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
         android:required="false" />
 
     <queries>
@@ -136,6 +141,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
             android:taskAffinity=".ui.main.LiquidKeyboardEditActivity"
             android:theme="@style/Theme.DialogTheme"
             android:windowSoftInputMode="stateAlwaysVisible|adjustPan" />
+
+        <!-- 拍照识字：权限申请的透明宿主 Activity（界面上什么都看不到），
+        同时兼任「相册选图」的回调接收方。 -->
+        <activity
+            android:name=".actions.ocr.OcrPermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Using an activity alias to disable/enable the app icon in the launcher -->
         <activity-alias

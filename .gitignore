@@ -479,6 +479,9 @@ app/boost-*.tar.xz
 app/src/main/jni/boost/
 app/src/main/jni/boost-*/
 
+# 拍照识字：从 sherpa-onnx AAR 提取的 per-ABI libonnxruntime.so，仅作 CMake 链接工件，不入库
+app/src/main/jni/ort-lib/
+
 # kotlin
 .kotlin
 

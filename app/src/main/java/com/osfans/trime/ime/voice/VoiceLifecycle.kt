@@ -136,6 +136,10 @@ object VoiceLifecycle {
         preloadJob = null
         SherpaOfflineManager.getInstance().unload()
         SherpaOnlineManager.unload()
-        scope.launch { OfflineTranslator.shutdown() }
+        OfflineTtsEngine.stop()
+        scope.launch {
+            OfflineTranslator.shutdown()
+            OfflineTtsEngine.unload()
+        }
     }
 }

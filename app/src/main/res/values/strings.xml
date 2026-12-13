@@ -262,7 +262,11 @@
     <!-- 本地离线语音识别设置 -->
     <string name="local_asr_settings">本地语音识别</string>
     <string name="handwriting_settings">手写输入</string>
+    <string name="ocr_settings">拍照识字</string>
     <string name="translate_selected_text">翻译选中文本</string>
+    <string name="speak_selected_text">朗读选中文本</string>
+    <string name="speak_candidate">朗读</string>
+    <string name="ocr_photo_read">拍照识字</string>
     <string name="translate_clipboard">翻译</string>
     <string name="translate_clipboard_title">剪贴板翻译</string>
     <string name="translate_clipboard_insert">上屏</string>

@@ -15,6 +15,7 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.osfans.trime.R
+import com.osfans.trime.actions.ocr.OcrWindow
 import com.osfans.trime.core.KeyModifiers
 import com.osfans.trime.core.RimeApi
 import com.osfans.trime.core.RimeKeyEvent
@@ -35,6 +36,7 @@ import com.osfans.trime.ime.handwriting.HandwritingWindow
 import com.osfans.trime.ime.voice.LocalVoiceController
 import com.osfans.trime.ime.voice.LocalVoiceSettings
 import com.osfans.trime.ime.voice.OfflineTranslator
+import com.osfans.trime.ime.voice.TtsController
 import com.osfans.trime.ime.switches.SwitchOptionWindow
 import com.osfans.trime.ime.symbol.LiquidWindow
 import com.osfans.trime.ime.window.BoardWindowManager
@@ -412,6 +414,10 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                     // 选中文本翻译（离线）：入口在「更多」菜单格子，见 SwitchOptionWindow；
                     // 开关在设置页「本地语音识别 → 选中文本翻译（离线）」，独立于语音翻译。
                     "translate_selected_text" -> translateSelectedText()
+                    // 朗读选中文本（离线）：入口在「更多」菜单格子，也支持 command: speak_selected_text。
+                    "speak_selected_text" -> speakSelectedText()
+                    // 拍照识字：入口在「更多」菜单格子；这里也支持主题工具栏 command: ocr 直接进入。
+                    "ocr" -> windowManager.attachWindow(OcrWindow(di))
                     else -> handleIntentAction(action.command, arg)                }
             }
 
@@ -745,7 +751,23 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
             }
             replaceSelectionWithText(translated, leadingWs, trailingWs)
             service.toast("已替换为译文：$translated", Toast.LENGTH_SHORT)
+            if (LocalVoiceSettings.isTtsOnTranslate(service)) TtsController.speak(service, translated)
         }
+    }
+
+    /**
+     * 朗读选中文本：取编辑器当前选区（严格用 getSelectedText，不 fallback），
+     * 交给 [TtsController] 离线朗读，不改动原文。
+     * 供「更多」菜单格子（[SwitchOptionEntry.Static.Type.SpeakSelection]）与
+     * `command: speak_selected_text` 触发。
+     */
+    fun speakSelectedText() {
+        val selected = service.currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        if (selected.isEmpty()) {
+            service.toast("没有选中文本，请先长按文字选中一段再朗读", Toast.LENGTH_SHORT)
+            return
+        }
+        TtsController.speak(service, selected)
     }
 
     /**

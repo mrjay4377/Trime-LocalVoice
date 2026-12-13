@@ -16,6 +16,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.inputmethodservice.InputMethodService
@@ -43,6 +44,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
+import com.osfans.trime.actions.ocr.OcrCard
 import com.osfans.trime.core.KeyModifiers
 import com.osfans.trime.core.KeyValue
 import com.osfans.trime.core.RimeApi
@@ -89,6 +91,9 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     private lateinit var contentView: FrameLayout
     private lateinit var lastKnownConfig: Configuration
     private var inputView: InputView? = null
+
+    /** 当前输入视图；供 OcrWindow 等面板取用（读入只读，无副作用）。 */
+    internal val currentInputView: InputView? get() = inputView
     private var candidatesView: CandidatesView? = null
     private val navBarManager = NavigationBarManager()
     private val inputDeviceManager = InputDeviceManager { useVirtualKeyboard, useCandidatesView ->
@@ -254,6 +259,15 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
 
             is RimeMessage.KeyMessage ->
                 it.data.let msg@{
+                    // 卡片激活时退格键改删卡片里的字，而不是去改 App 里已上屏的文本。
+                    if (OcrCard.isActive && !OcrCard.bypass) {
+                        if (it.value.value == RimeKeyMapping.RimeKey_BackSpace ||
+                            it.value.keyCode == KeyEvent.KEYCODE_DEL
+                        ) {
+                            OcrCard.backspace()
+                            return
+                        }
+                    }
                     if (it.isVirtual) {
                         when (it.value.value) {
                             RimeKeyMapping.RimeKey_Return ->
@@ -555,11 +569,26 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
             return
         }
         if (inputDeviceManager.useVirtualKeyboard) {
-            inputView?.keyboardView?.getLocationInWindow(inputViewLocation)
+            val iv = inputView
+            iv?.keyboardView?.getLocationInWindow(inputViewLocation)
             outInsets.apply {
                 contentTopInsets = inputViewLocation[1]
                 visibleTopInsets = inputViewLocation[1]
-                touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
+                // 卡片激活时把「键盘 ∪ 卡片」并进可触摸区域，否则卡片上方的点击会穿透到 App。
+                if (OcrCard.isActive) {
+                    touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+                    touchableRegion.set(
+                        Rect(
+                            inputViewLocation[0],
+                            inputViewLocation[1],
+                            inputViewLocation[0] + (iv?.keyboardView?.width ?: 0),
+                            inputViewLocation[1] + (iv?.keyboardView?.height ?: 0),
+                        ),
+                    )
+                    iv?.getOcrCardTouchRegion(touchableRegion)
+                } else {
+                    touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
+                }
             }
         } else {
             val n = decorView.findViewById<View>(android.R.id.navigationBarBackground)?.height ?: 0
@@ -930,6 +959,12 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     }
 
     fun commitText(text: String) {
+        // 卡片激活时文字改道进卡片，不发给 App；「上屏」那一刻由 OcrCard 置 bypass 放行。
+        if (OcrCard.isActive && !OcrCard.bypass) {
+            OcrCard.append(text)
+            return
+        }
+
         val ic = currentInputConnection ?: return
 
         // when composing text equals commit content, finish composing text as-is

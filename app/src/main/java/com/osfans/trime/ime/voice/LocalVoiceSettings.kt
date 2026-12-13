@@ -319,6 +319,36 @@ object LocalVoiceSettings {
             .putString("text_translate_direction", if (value in TRANSLATE_DIRECTIONS) value else "auto")
             .apply()
 
+    // ---- 离线朗读（TTS）----
+
+    /** 朗读总开关：关闭后所有朗读入口都不生效（含菜单、候选、识别、翻译）。默认关。 */
+    fun isTtsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("tts_enabled", false)
+
+    fun setTtsEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("tts_enabled", value).apply()
+
+    /** 识别完成后自动朗读结果（需总开关也开）。默认关。 */
+    fun isTtsOnRecognize(context: Context): Boolean =
+        prefs(context).getBoolean("tts_on_recognize", false)
+
+    fun setTtsOnRecognize(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("tts_on_recognize", value).apply()
+
+    /** 翻译出结果后自动朗读译文（需总开关也开）。默认关。 */
+    fun isTtsOnTranslate(context: Context): Boolean =
+        prefs(context).getBoolean("tts_on_translate", false)
+
+    fun setTtsOnTranslate(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("tts_on_translate", value).apply()
+
+    /** 语速（0.6–1.6，默认 1.0）。 */
+    fun ttsSpeed(context: Context): Float =
+        prefs(context).getFloat("tts_speed", 1.0f).coerceIn(0.6f, 1.6f)
+
+    fun setTtsSpeed(context: Context, value: Float) =
+        prefs(context).edit().putFloat("tts_speed", value.coerceIn(0.6f, 1.6f)).apply()
+
     // ---- 热词 / 上下文提示（全部本地处理，不联网） ----
 
     /** 总开关：把自定义热词与光标前文字提供给 ASR（Rime 用户词库功能已移除）。 */

@@ -21,6 +21,7 @@ import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InlineSuggestionsResponse
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.annotation.RequiresApi
@@ -30,6 +31,7 @@ import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import com.osfans.trime.R
+import com.osfans.trime.actions.ocr.OcrCard
 import com.osfans.trime.core.CompositionProto
 import com.osfans.trime.core.RimeMessage
 import com.osfans.trime.daemon.RimeSession
@@ -412,6 +414,14 @@ class InputView(
 
     private val candidatesMode by AppPrefs.defaultInstance().candidates.mode
 
+    /**
+     * 拍照识字确认卡片的挂载点：平时 GONE，卡片激活时才在键盘上方露出来。
+     *
+     * 用一个容器包一层（而不是把卡片直接加进本布局）：卡片由 [OcrCard] 自己建，
+     * 它拿到的是宿主，往里加根视图，我们只负责这个宿主的约束与显隐。
+     */
+    private val ocrCardHost by lazy { FrameLayout(context).apply { visibility = View.GONE } }
+
     private val keyboardSidePadding = theme.style.keyboardPadding
     private val keyboardSidePaddingLandscape = theme.style.keyboardPaddingLand
     private val keyboardBottomPadding = theme.style.keyboardPaddingBottom
@@ -458,6 +468,49 @@ class InputView(
         inputBar.refreshColors()
         preedit.refreshColors()
         windowManager.refreshColors()
+    }
+
+    // ---------------------------------------------------------------- 拍照识字（OCR）
+
+    /**
+     * 显示 OCR 确认卡片并填入文本：相机面板让位给键盘，卡片挂键盘上方接管输出。
+     *
+     * 卡片激活后 [TrimeInputMethodService.commitText] 等会改道进卡片，见 `OcrCard.isActive`。
+     */
+    fun showOcrCard(text: String) {
+        // 卡片接管后相机面板不再需要：显式切回键盘窗口（OcrWindow 是非 Resident 窗口，
+        // 若当前就是它，attachWindow 会 early-return，所以这里用 KeyboardWindow 锚点）。
+        runCatching { windowManager.attachWindow(KeyboardWindow) }
+        OcrCard.bind(ocrCardHost, service)
+        ocrCardHost.visibility = View.VISIBLE
+        OcrCard.activate(text)
+        requestApplyInsets()
+    }
+
+    /** 隐藏 OCR 确认卡片（卡片「返回」/「收起」、输入法窗口 detach 都会走到）。 */
+    fun hideOcrCard() {
+        OcrCard.deactivate()
+        ocrCardHost.visibility = View.GONE
+        requestApplyInsets()
+    }
+
+    /** 卡片激活时把「键盘 ∪ 卡片」并进可触摸区域，否则卡片区域的点击会穿透到下方 App。 */
+    fun getOcrCardTouchRegion(outRegion: Region) {
+        val loc = IntArray(2)
+        ocrCardHost.getLocationInWindow(loc)
+        outRegion.union(
+            Rect(
+                loc[0],
+                loc[1],
+                loc[0] + ocrCardHost.width,
+                loc[1] + ocrCardHost.height,
+            ),
+        )
+    }
+
+    /** 相机面板挂载时隐藏顶栏，离开时恢复（其它窗口不受影响）。 */
+    fun setInputBarSuppressed(suppressed: Boolean) {
+        inputBarWrapper.visibility = if (suppressed) View.GONE else View.VISIBLE
     }
 
     init {
@@ -553,6 +606,18 @@ class InputView(
                 bottomOfParent()
             },
         )
+
+        // 拍照识字的确认卡片：贴键盘上方，只在卡片激活时可见（OcrCard 把根视图加进宿主）。
+        add(
+            ocrCardHost,
+            lParams(matchParent, wrapContent) {
+                above(keyboardView)
+                centerHorizontally()
+                startOfParent()
+                endOfParent()
+            },
+        )
+        ocrCardHost.elevation = dp(24).toFloat()
 
         // 缩放角条与键盘卡片是兄弟节点，用 translation 贴到卡片两个下角。
         val handleSize = dp(FloatingResizeHandleView.BOX_SIZE_DP)
@@ -976,6 +1041,8 @@ class InputView(
 
     override fun onDetachedFromWindow() {
         ViewCompat.setOnApplyWindowInsetsListener(this, null)
+        // 兜底：避免卡片失焦后一直「接管输出」，导致键盘打不出字。
+        runCatching { OcrCard.deactivate() }
         // cancel the notification job and clear all broadcast receivers,
         // implies that InputView should not be attached again after detached.
         updateWindowViewHeightJob.cancel()
