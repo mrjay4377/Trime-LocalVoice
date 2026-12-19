@@ -6,6 +6,7 @@
 package com.osfans.trime.ime.voice
 
 import android.content.Context
+import com.osfans.trime.actions.ocr.OcrRecognizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +27,10 @@ object VoiceLifecycle {
     /** 键盘弹出：取消待卸载任务，后台把当前模型先加载好，首次按语音键不用等。 */
     fun onKeyboardShown(context: Context) {
         val ctx = context.applicationContext
+        // 朗读独立于语音开关：总开关开着且模型就绪就后台预热，首次朗读零延迟。
+        if (LocalVoiceSettings.isTtsEnabled(ctx)) OfflineTtsEngine.prewarm(ctx)
+        // 翻译独立于语音开关：跟随键盘档在键盘弹出时预热语言包。
+        OfflineTranslator.onKeyboardShown(ctx)
         if (!followKeyboard(ctx) || !LocalVoiceSettings.isEnabled(ctx)) return
         val manager = SherpaOfflineManager.getInstance()
         manager.cancelScheduledUnload()
@@ -47,6 +52,8 @@ object VoiceLifecycle {
      */
     fun warmUp(context: Context) {
         val ctx = context.applicationContext
+        // 朗读独立于语音开关：模型就绪时后台预热，首次朗读零延迟。
+        if (LocalVoiceSettings.isTtsEnabled(ctx)) OfflineTtsEngine.prewarm(ctx)
         if (!LocalVoiceSettings.isEnabled(ctx)) return
         if (preloadJob?.isActive == true) return
         preloadJob = scope.launch {
@@ -122,6 +129,8 @@ object VoiceLifecycle {
     /** 键盘隐藏：延迟卸载；期间再次唤起键盘会取消这次卸载。 */
     fun onKeyboardHidden(context: Context) {
         val ctx = context.applicationContext
+        // 翻译独立于语音的跟随键盘档：单独判定并安排延迟卸载。
+        OfflineTranslator.onKeyboardHidden(ctx)
         if (!followKeyboard(ctx)) return
         preloadJob?.cancel()
         preloadJob = null
@@ -136,7 +145,9 @@ object VoiceLifecycle {
         preloadJob = null
         SherpaOfflineManager.getInstance().unload()
         SherpaOnlineManager.unload()
-        OfflineTtsEngine.stop()
+        TtsController.stop()
+        // 拍照识字模型也是常驻 native 会话，服务销毁时一并释放。
+        OcrRecognizer.shutdown()
         scope.launch {
             OfflineTranslator.shutdown()
             OfflineTtsEngine.unload()

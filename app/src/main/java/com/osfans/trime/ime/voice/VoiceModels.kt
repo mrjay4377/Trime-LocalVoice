@@ -209,15 +209,37 @@ object VoiceModels {
     @Suppress("DEPRECATION")
     private fun candidateRoots(context: Context, probe: Boolean = true): List<File> {
         val roots = mutableListOf<File>()
-        // 首选：使用者资料夹 / voice（需所有文件权限 + 已选资料夹 + 可写探测通过）。
+        // 首选：使用者资料夹 / models/voice（需所有文件权限 + 已选资料夹 + 可写探测通过）。
         externalVoiceRoot(context, probe)?.let { roots += it }
-        // 回退与兼容：应用私有外部目录，native 可直读。
-        runCatching { roots += File(DataManager.userDataDir, DIR_NAME) }
-        runCatching { roots += File(UserDataManager.userDataDir, DIR_NAME) }
-        context.getExternalFilesDir(null)?.let { roots += File(it, DIR_NAME) }
-        runCatching { roots += File(Environment.getExternalStorageDirectory(), "rime/$DIR_NAME") }
-        roots += File(context.filesDir, DIR_NAME)
+        // 各基准目录：新路径 models/voice 优先（安装位置），旧 voice 路径保留在后供读取兼容。
+        val bases = mutableListOf<File>()
+        runCatching { bases += DataManager.userDataDir }
+        runCatching { bases += UserDataManager.userDataDir }
+        context.getExternalFilesDir(null)?.let { bases += it }
+        runCatching { bases += File(Environment.getExternalStorageDirectory(), "rime") }
+        bases += context.filesDir
+        for (base in bases) {
+            val newRoot = File(File(base, ModelStorageRoots.MODELS_DIR), DIR_NAME)
+            val oldRoot = File(base, DIR_NAME)
+            // 只读探测（probe=false，按住语音键的主线程）不做 IO 迁移。
+            if (probe) migrateVoiceRoot(oldRoot, newRoot)
+            roots += newRoot
+            roots += oldRoot
+        }
         return roots.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+    }
+
+    /** 旧 voice 目录整体迁移到 models/voice，避免用户重新下载（一次性，失败静默保留旧目录）。 */
+    private fun migrateVoiceRoot(oldRoot: File, newRoot: File) {
+        if (!oldRoot.isDirectory) return
+        if (newRoot.isDirectory && newRoot.list()?.isNotEmpty() == true) return
+        runCatching {
+            newRoot.parentFile?.mkdirs()
+            if (newRoot.exists()) newRoot.deleteRecursively()
+            if (oldRoot.renameTo(newRoot)) {
+                Timber.i("VoiceModels: migrated %s -> %s", oldRoot.absolutePath, newRoot.absolutePath)
+            }
+        }.onFailure { Timber.w(it, "VoiceModels: migrate voice dir failed") }
     }
 
     /** 探测目录能否真正写入并读回文件（native 引擎要按路径打开模型）。 */
@@ -241,7 +263,8 @@ object VoiceModels {
         if (!LocalVoiceSettings.useUserDataDir(context) && !generalExternal) return null
         if (!hasAllFilesAccess()) return null
         val base = UserDataManager.externalRimeDirAsFile() ?: return null
-        val voice = File(base, DIR_NAME)
+        val voice = File(File(base, ModelStorageRoots.MODELS_DIR), DIR_NAME)
+        if (probe) migrateVoiceRoot(File(base, DIR_NAME), voice)
         // 只读路径不创建目录、不落探针文件：native 只需要一个真实存在、能 fopen 的目录。
         return if (if (probe) probeWritable(voice) else voice.isDirectory) voice else null
     }

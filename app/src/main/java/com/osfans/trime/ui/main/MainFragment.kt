@@ -93,6 +93,16 @@ class MainFragment : PaddingPreferenceFragment() {
                     NavigationRoute.LocalAsr,
                 )
                 addDestinationPreference(
+                    R.string.offline_translation_settings,
+                    R.drawable.ic_baseline_translate_24,
+                    NavigationRoute.Translation,
+                )
+                addDestinationPreference(
+                    R.string.offline_tts_settings,
+                    R.drawable.ic_baseline_volume_up_24,
+                    NavigationRoute.Tts,
+                )
+                addDestinationPreference(
                     R.string.handwriting_settings,
                     R.drawable.ic_baseline_edit_24,
                     NavigationRoute.Handwriting,

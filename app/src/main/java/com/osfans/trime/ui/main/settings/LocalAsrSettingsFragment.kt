@@ -52,18 +52,13 @@ import com.osfans.trime.ime.voice.ModelCatalog
 import com.osfans.trime.ime.voice.ModelInstaller
 import com.osfans.trime.ime.voice.ModelVariant
 import com.osfans.trime.ime.voice.NeuralPunctuator
-import com.osfans.trime.ime.voice.OfflineTranslator
-import com.osfans.trime.ime.voice.OfflineTtsEngine
 import com.osfans.trime.ime.voice.PunctuationModels
-import com.osfans.trime.ime.voice.TtsController
-import com.osfans.trime.ime.voice.TtsModelStore
 import com.osfans.trime.ime.voice.VoiceLifecycle
 import com.osfans.trime.core.data.UserDataManager
 import com.osfans.trime.ime.voice.VoiceCorrections
 import com.osfans.trime.ime.voice.VoiceHotwordBook
 import com.osfans.trime.ime.voice.VoiceModels
 import com.osfans.trime.ui.common.PaddingPreferenceFragment
-import io.github.yinvoker.foxlet.LanguagePair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,12 +91,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     private var sourcePreference: Preference? = null
     private var itnPreference: SwitchPreferenceCompat? = null
     private var conversionPreference: ListPreference? = null
-    private var translatePreference: SwitchPreferenceCompat? = null
-    private var translateDirectionPreference: ListPreference? = null
-    private var translatePacksPreference: Preference? = null
-    private var textTranslatePreference: SwitchPreferenceCompat? = null
-    private var textTranslateDirectionPreference: ListPreference? = null
-    private var ttsModelPreference: Preference? = null
     private var unloadDelayPreference: ListPreference? = null
     private var hotwordsCustomPreference: Preference? = null
     private var correctionsPreference: Preference? = null
@@ -126,25 +115,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             if (uri == null) return@registerForActivityResult
             val ctx = context ?: return@registerForActivityResult
             startPunctImport(ctx, uri)
-        }
-
-    /** 朗读模型 ZIP 导入（SAF Uri 由 TtsModelStore 流式读取）。 */
-    private val ttsZipLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@registerForActivityResult
-            val ctx = context ?: return@registerForActivityResult
-            startTtsImport(ctx, uri)
-        }
-
-    /** 翻译语言包 ZIP 导入前暂存的目标语向（多语向时先选再挑文件）。 */
-    private var translationImportPair: LanguagePair? = null
-    private val translationZipLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@registerForActivityResult
-            val ctx = context ?: return@registerForActivityResult
-            val pair = translationImportPair ?: return@registerForActivityResult
-            translationImportPair = null
-            startTranslationZipImport(ctx, uri, pair)
         }
 
     /** 引导去系统设置授予「所有文件访问权限」，之后模型可直接放在使用者资料夹并被 native 读取。 */
@@ -521,162 +491,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 },
             )
 
-            addPreference(category(ctx, KEY_CATEGORY_TRANSLATE, "离线翻译"))
-
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_TRANSLATE
-                    title = "语音输入后翻译（离线）"
-                    summary = "识别结果先本地翻译再上屏 · 首次需下载语言包"
-                    isIconSpaceReserved = false
-                    isChecked = LocalVoiceSettings.isTranslateEnabled(ctx)
-                    translatePreference = this
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTranslateEnabled(ctx, newValue as Boolean)
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                ListPreference(ctx).apply {
-                    key = KEY_TRANSLATE_DIRECTION
-                    title = "翻译方向"
-                    entries = OfflineTranslator.DIRECTION_LABELS
-                    entryValues = OfflineTranslator.DIRECTION_VALUES
-                    isIconSpaceReserved = false
-                    translateDirectionPreference = this
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTranslateDirection(ctx, newValue as String)
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                Preference(ctx).apply {
-                    key = KEY_TRANSLATE_PACKS
-                    title = "离线翻译语言包"
-                    isIconSpaceReserved = false
-                    translatePacksPreference = this
-                    setOnPreferenceClickListener {
-                        showTranslationPacks(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_TEXT_TRANSLATE
-                    title = "选中文本翻译（离线）"
-                    summary = "编辑器选中文本 → 点「更多」菜单里的「翻译选中文本」替换原文 · 不需语音"
-                    isIconSpaceReserved = false
-                    textTranslatePreference = this
-                    isChecked = LocalVoiceSettings.isTextTranslateEnabled(ctx)
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTextTranslateEnabled(ctx, newValue as Boolean)
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                ListPreference(ctx).apply {
-                    key = KEY_TEXT_TRANSLATE_DIRECTION
-                    title = "文本翻译方向"
-                    entries = OfflineTranslator.DIRECTION_LABELS
-                    entryValues = OfflineTranslator.DIRECTION_VALUES
-                    isIconSpaceReserved = false
-                    textTranslateDirectionPreference = this
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTextTranslateDirection(ctx, newValue as String)
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(category(ctx, KEY_CATEGORY_TTS, "离线朗读"))
-
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_TTS
-                    title = "朗读（离线）"
-                    summary = "用本地中文女声朗读文字，全程离线 · 首次需下载朗读模型（约 14 MB）"
-                    isIconSpaceReserved = false
-                    isChecked = LocalVoiceSettings.isTtsEnabled(ctx)
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTtsEnabled(ctx, newValue as Boolean)
-                        refresh(ctx)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_TTS_ON_RECOGNIZE
-                    title = "朗读识别结果"
-                    summary = "语音识别上屏后自动朗读一遍（需开启朗读总开关）"
-                    isIconSpaceReserved = false
-                    isChecked = LocalVoiceSettings.isTtsOnRecognize(ctx)
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTtsOnRecognize(ctx, newValue as Boolean)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                SwitchPreferenceCompat(ctx).apply {
-                    key = KEY_TTS_ON_TRANSLATE
-                    title = "朗读翻译结果"
-                    summary = "译文上屏后自动朗读一遍（需开启朗读总开关）"
-                    isIconSpaceReserved = false
-                    isChecked = LocalVoiceSettings.isTtsOnTranslate(ctx)
-                    setOnPreferenceChangeListener { _, newValue ->
-                        LocalVoiceSettings.setTtsOnTranslate(ctx, newValue as Boolean)
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                ListPreference(ctx).apply {
-                    key = KEY_TTS_SPEED
-                    title = "朗读语速"
-                    entries = arrayOf("较慢 0.8×", "正常 1.0×", "较快 1.2×", "快 1.4×")
-                    entryValues = arrayOf("0.8", "1.0", "1.2", "1.4")
-                    isIconSpaceReserved = false
-                    val saved = LocalVoiceSettings.ttsSpeed(ctx)
-                    value = saved.toString()
-                    summary = "当前：${saved}×"
-                    setOnPreferenceChangeListener { _, newValue ->
-                        val v = (newValue as String).toFloatOrNull() ?: 1.0f
-                        LocalVoiceSettings.setTtsSpeed(ctx, v)
-                        summary = "当前：${v}×"
-                        true
-                    }
-                },
-            )
-
-            addPreference(
-                Preference(ctx).apply {
-                    key = KEY_TTS_MODEL
-                    title = "朗读模型"
-                    isIconSpaceReserved = false
-                    ttsModelPreference = this
-                    setOnPreferenceClickListener {
-                        showTtsModelMenu(ctx)
-                        true
-                    }
-                },
-            )
-
             addPreference(category(ctx, KEY_CATEGORY_HOTWORDS, "热词与纠错"))
 
             addPreference(
@@ -923,260 +737,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_MIC) context?.let(::refresh)
-    }
-
-    /** 离线翻译语言包：显示当前方向各语向就绪状态，可自动下载 / 手动下载 / ZIP 导入 / 删除。 */
-    private fun showTranslationPacks(ctx: Context) {
-        if (!OfflineTranslator.isAvailable()) {
-            AlertDialog.Builder(ctx)
-                .setTitle("离线翻译语言包")
-                .setMessage("当前设备不支持离线翻译：需要 Android 9 及以上、64 位 arm64 设备。")
-                .setPositiveButton(android.R.string.ok, null)
-                .show()
-            return
-        }
-        val direction =
-            if (LocalVoiceSettings.isTextTranslateEnabled(ctx)) {
-                LocalVoiceSettings.textTranslateDirection(ctx)
-            } else {
-                LocalVoiceSettings.translateDirection(ctx)
-            }
-        val pairs = OfflineTranslator.pairsFor(direction)
-        val label = OfflineTranslator.chain(direction, true).label
-        lifecycleScope.launch(Dispatchers.IO) {
-            val auto = pairs.associateWith { OfflineTranslator.installed(ctx, it) != null }
-            val imported = pairs.associateWith { OfflineTranslator.importedReady(ctx, it) }
-            withContext(Dispatchers.Main) {
-                val body =
-                    buildString {
-                        append("当前方向：").append(label).appendLine()
-                        pairs.forEach { pair ->
-                            append(
-                                when {
-                                    auto[pair] == true -> "✓ "
-                                    imported[pair] == true -> "✓ "
-                                    else -> "○ "
-                                },
-                            )
-                            append(pair.source).append(" → ").append(pair.target)
-                            append(
-                                when {
-                                    auto[pair] == true -> "  已就绪"
-                                    imported[pair] == true -> "  已导入（本地 ZIP）"
-                                    else -> "  未就绪（约 50 MiB）"
-                                },
-                            )
-                            appendLine()
-                        }
-                        appendLine()
-                        append("模型来自 Mozilla Firefox Translations（MPL-2.0）。联网时可直接下载；无网络时可用「手动下载」取链接或「从本地导入 ZIP」。翻译未就绪时自动按原文上屏。")
-                    }
-                val items =
-                    buildList {
-                        add("下载 / 检查")
-                        add("手动下载（复制链接）")
-                        add("从本地导入 ZIP")
-                        add("删除语言包")
-                    }
-                AlertDialog.Builder(ctx)
-                    .setTitle("离线翻译语言包")
-                    .setMessage(body)
-                    .setItems(items.toTypedArray()) { _, which ->
-                        when (which) {
-                            0 -> downloadTranslationPacks(ctx, pairs)
-                            1 -> showTranslationManualDownload(ctx, pairs)
-                            2 -> startTranslationImport(ctx, pairs)
-                            3 -> deleteTranslationPacks(ctx, pairs)
-                        }
-                    }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
-            }
-        }
-    }
-
-    /** 「手动下载」：列出当前方向各语向的下载链接，点某项复制到剪贴板。 */
-    private fun showTranslationManualDownload(ctx: Context, pairs: List<LanguagePair>) {
-        val urls = OfflineTranslator.manualDownloadUrls(pairs)
-        if (urls.isEmpty()) {
-            toast(ctx, "暂无可复制的下载链接")
-            return
-        }
-        AlertDialog.Builder(ctx)
-            .setTitle("手动下载 · 点一项复制链接")
-            .setMessage("下载后请把文件按语向整理成 ZIP，再用「从本地导入 ZIP」装进来。")
-            .setItems(urls.map { it.first }.toTypedArray()) { _, which ->
-                copyUrl(ctx, urls[which].second)
-                toast(ctx, "链接已复制")
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    /** 多语向时先让用户选导入到哪个语向，再打开文件选择器。 */
-    private fun startTranslationImport(ctx: Context, pairs: List<LanguagePair>) {
-        if (pairs.size == 1) {
-            translationImportPair = pairs[0]
-            translationZipLauncher.launch(arrayOf("*/*"))
-            return
-        }
-        AlertDialog.Builder(ctx)
-            .setTitle("导入到哪个语向？")
-            .setMessage("一个 ZIP 对应一个语向，请选择要导入的方向。")
-            .setItems(pairs.map { "${it.source} → ${it.target}" }.toTypedArray()) { _, which ->
-                translationImportPair = pairs[which]
-                translationZipLauncher.launch(arrayOf("*/*"))
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    /** 导入本地 ZIP 为指定语向的翻译模型。 */
-    private fun startTranslationZipImport(ctx: Context, uri: Uri, pair: LanguagePair) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val ok = OfflineTranslator.importFromZip(ctx.applicationContext, uri, pair)
-            withContext(Dispatchers.Main) {
-                toast(
-                    ctx,
-                    if (ok) "已导入 ${pair.source} → ${pair.target}"
-                    else "导入失败：ZIP 内需含该语向的模型文件（lex/model/vocab）",
-                )
-                refresh(ctx)
-            }
-        }
-    }
-
-    private fun downloadTranslationPacks(
-        ctx: Context,
-        pairs: List<LanguagePair>,
-    ) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val dialog =
-                withContext(Dispatchers.Main) {
-                    AlertDialog.Builder(ctx)
-                        .setTitle("正在准备离线语言包")
-                        .setMessage("下载中，请保持网络连接…\n每套约 50 MiB，首次可能需要几分钟。")
-                        .setCancelable(false)
-                        .show()
-                }
-            var ready = 0
-            for (pair in pairs) {
-                if (OfflineTranslator.prepare(ctx, pair) != null) ready++
-            }
-            withContext(Dispatchers.Main) {
-                runCatching { dialog.dismiss() }
-                Toast.makeText(ctx, "语言包就绪 $ready / ${pairs.size} 套", Toast.LENGTH_SHORT).show()
-                refresh(ctx)
-            }
-        }
-    }
-
-    private fun deleteTranslationPacks(
-        ctx: Context,
-        pairs: List<LanguagePair>,
-    ) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            for (pair in pairs) {
-                OfflineTranslator.delete(ctx, pair)
-                OfflineTranslator.deleteImported(ctx, pair)
-            }
-            withContext(Dispatchers.Main) {
-                Toast.makeText(ctx, "已删除所选方向的语言包", Toast.LENGTH_SHORT).show()
-                refresh(ctx)
-            }
-        }
-    }
-
-    // ---- 离线朗读模型 ----
-
-    /** 朗读模型操作：下载安装 / 手动下载 / 导入 ZIP / 测试 / 删除。 */
-    private fun showTtsModelMenu(ctx: Context) {
-        val ready = TtsModelStore.isReady(ctx)
-        val entries =
-            buildList {
-                if (!ready) add("下载并安装（约 14 MB）")
-                add("手动下载（复制链接）")
-                add("从本地导入 ZIP")
-                if (ready) {
-                    add("试听一句")
-                    add("删除模型")
-                }
-            }
-        AlertDialog.Builder(ctx)
-            .setTitle("朗读模型（中文女声 · 离线）")
-            .setItems(entries.toTypedArray()) { _, which ->
-                when {
-                    !ready && which == 0 -> startTtsInstall(ctx)
-                    (!ready && which == 1) || (ready && which == 0) ->
-                        showTtsManualDownload(ctx)
-                    (!ready && which == 2) || (ready && which == 1) ->
-                        ttsZipLauncher.launch(arrayOf("*/*"))
-                    ready && which == 2 -> TtsController.speakForTest(ctx, "你好，这是离线朗读测试。")
-                    ready && which == 3 -> confirmDeleteTts(ctx)
-                }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    /** 手动下载：列出镜像与官方链接，点某项复制。 */
-    private fun showTtsManualDownload(ctx: Context) {
-        val urls = TtsModelStore.manualDownloadUrls()
-        AlertDialog.Builder(ctx)
-            .setTitle("手动下载 · 点一项复制链接")
-            .setMessage("下载后是一个 ZIP，解压前不要改动；再用「从本地导入 ZIP」装进来。")
-            .setItems(urls.map { it.first }.toTypedArray()) { _, which ->
-                copyUrl(ctx, urls[which].second)
-                toast(ctx, "链接已复制")
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    /** 下载安装朗读模型（复用统一进度对话框）。 */
-    private fun startTtsInstall(ctx: Context) =
-        runInstall(ctx, "下载朗读模型") { _, onStage ->
-            withContext(Dispatchers.IO) {
-                TtsModelStore.install(
-                    ctx.applicationContext,
-                    { true },
-                    { phase, percent, note -> onStage(phase, percent, note) },
-                )
-                refresh(ctx)
-                TtsModelStore.modelFile(ctx.applicationContext)
-            }
-        }
-
-    /** 从本地 ZIP 导入朗读模型。 */
-    private fun startTtsImport(ctx: Context, uri: android.net.Uri) =
-        runInstall(ctx, "导入朗读模型") { _, _ ->
-            withContext(Dispatchers.IO) {
-                OfflineTtsEngine.unload()
-                if (!TtsModelStore.importFromZip(ctx.applicationContext, uri)) {
-                    throw IOException("朗读模型导入失败：ZIP 内需含 onnx/tokens/lexicon/fst 文件")
-                }
-                refresh(ctx)
-                TtsModelStore.modelFile(ctx.applicationContext)
-            }
-        }
-
-    /** 删除朗读模型：先释放 native，再删文件。 */
-    private fun confirmDeleteTts(ctx: Context) {
-        AlertDialog.Builder(ctx)
-            .setTitle("删除朗读模型")
-            .setMessage("将从应用私有目录删除中文朗读模型（约 14 MB）。")
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("删除") { _, _ ->
-                lifecycleScope.launch(Dispatchers.IO) {
-                    OfflineTtsEngine.unload()
-                    val ok = TtsModelStore.uninstall(ctx.applicationContext)
-                    withContext(Dispatchers.Main) {
-                        toast(ctx, if (ok) "朗读模型已删除" else "删除失败")
-                        refresh(ctx)
-                    }
-                }
-            }
-            .show()
     }
 
     /** 统一分组样式：不占图标位，标题不与组内第一项重名。 */
@@ -2263,51 +1823,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             value = v
             summary = "当前：${BACKUP_LABELS[BACKUP_VALUES.indexOf(v).coerceAtLeast(0)]}"
         }
-        val translateOn = LocalVoiceSettings.isTranslateEnabled(ctx)
-        translatePreference?.isChecked = translateOn
-        translateDirectionPreference?.apply {
-            isVisible = translateOn
-            val d = LocalVoiceSettings.translateDirection(ctx)
-            value = d
-            summary = "当前：${OfflineTranslator.DIRECTION_LABELS[OfflineTranslator.DIRECTION_VALUES.indexOf(d).coerceAtLeast(0)]}"
-        }
-        // 语言包项跟随「活动翻译方向」：文本翻译开关开启时按文本方向，否则按语音方向；
-        // 任一翻译开关开即显示，避免用户开了文本翻译却看不到语言包项。
-        val textTranslateOn = LocalVoiceSettings.isTextTranslateEnabled(ctx)
-        val packsVisible = translateOn || textTranslateOn
-        val activeDirection =
-            if (textTranslateOn) LocalVoiceSettings.textTranslateDirection(ctx)
-            else LocalVoiceSettings.translateDirection(ctx)
-        translatePacksPreference?.apply {
-            isVisible = packsVisible
-            summary =
-                if (!OfflineTranslator.isAvailable()) {
-                    "当前设备不支持（需 Android 9+ / arm64）"
-                } else {
-                    val n = OfflineTranslator.pairsFor(activeDirection).size
-                    "当前方向需要 $n 套语言包"
-                }
-        }
-        // 选中文本翻译：独立于语音翻译开关，仅当 Foxlet 可用（Android 9+ / arm64）时显示。
-        textTranslatePreference?.apply {
-            isVisible = OfflineTranslator.isAvailable()
-            isChecked = textTranslateOn
-        }
-        textTranslateDirectionPreference?.apply {
-            isVisible = textTranslateOn && OfflineTranslator.isAvailable()
-            val d = LocalVoiceSettings.textTranslateDirection(ctx)
-            value = d
-            summary = "当前：${OfflineTranslator.DIRECTION_LABELS[OfflineTranslator.DIRECTION_VALUES.indexOf(d).coerceAtLeast(0)]}"
-        }
-        // 朗读模型：摘要随就绪状态变化；不支持的设备给出明确提示。
-        ttsModelPreference?.apply {
-            summary =
-                when {
-                    !OfflineTtsEngine.isAvailable() -> "当前设备不支持（需 Android 9+ / arm64）"
-                    TtsModelStore.isReady(ctx) -> "已就绪 · 中文女声（点此试听/管理）"
-                    else -> "未下载（约 14 MB，点此下载/导入）"
-                }
-        }
         powerSavePreference?.isChecked = LocalVoiceSettings.isPowerSave(ctx)
         // 神经自动标点：摘要随模型就绪状态变化；未就绪时开关仍是可点的，
         // 但切换回调会拒绝开启并提示先下载，避免开了却没效果。
@@ -2469,13 +1984,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_PERMISSION = "lv_permission"
         const val KEY_CATEGORY_BASIC = "lv_category_basic"
         const val KEY_CATEGORY_MODELS = "lv_category_models"
-        const val KEY_CATEGORY_TRANSLATE = "lv_category_translate"
-        const val KEY_CATEGORY_TTS = "lv_category_tts"
-        const val KEY_TTS = "lv_tts"
-        const val KEY_TTS_ON_RECOGNIZE = "lv_tts_on_recognize"
-        const val KEY_TTS_ON_TRANSLATE = "lv_tts_on_translate"
-        const val KEY_TTS_SPEED = "lv_tts_speed"
-        const val KEY_TTS_MODEL = "lv_tts_model"
         const val KEY_CATEGORY_RUNTIME = "lv_category_runtime"
         const val KEY_MODELS = "lv_models"
         const val KEY_IMPORT_ZIP = "lv_import_zip"
@@ -2496,11 +2004,6 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_UNLOAD_DELAY = "lv_unload_delay"
         /** 「自定义空闲时间」只是 ListPreference 的入口值，真实分钟数仍存进 keep_alive。 */
         const val KEEP_ALIVE_CUSTOM = "custom"
-        const val KEY_TRANSLATE = "lv_translate"
-        const val KEY_TRANSLATE_DIRECTION = "lv_translate_direction"
-        const val KEY_TRANSLATE_PACKS = "lv_translate_packs"
-        const val KEY_TEXT_TRANSLATE = "lv_text_translate"
-        const val KEY_TEXT_TRANSLATE_DIRECTION = "lv_text_translate_direction"
         const val KEY_SAVE_RECORDING = "lv_save_recording"
         const val KEY_USAGE = "lv_usage"
         const val KEY_CATEGORY_HOTWORDS = "lv_category_hotwords"

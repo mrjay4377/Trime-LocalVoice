@@ -60,16 +60,20 @@ object HandwritingModels {
             "https://github.com/Cyletix/CyIME/releases/download/models/ochwpro-v1.0-char_index.json",
         )
 
+    /** 统一模型根目录名：与 app 层 ModelStorageRoots.MODELS_DIR 保持一致。 */
+    private const val MODELS_DIR = "models"
+
     /**
-     * 模型目录：开启「跟随使用者资料夹」且 app 层写入了可用路径时，用
-     * <使用者资料夹/rime>/handwriting（native 按真实路径 fopen）；否则回退应用私有目录。
-     * 每次都重新判定，切换存储位置/授权后无需重启即可生效。
+     * 模型目录：统一收敛到 <rime 根>/models/handwriting。
+     * 开启「跟随使用者资料夹」且 app 层写入了可用路径时，用
+     * <使用者资料夹/rime>/models/handwriting（native 按真实路径 fopen）；否则回退应用私有
+     * <externalFilesDir>/rime/models/handwriting。每次都重新判定，切换存储位置/授权后无需重启。
      */
     fun dir(context: Context): File {
         if (HandwritingSettings.useUserDataDir(context)) {
             val root = HandwritingSettings.userDirPath(context)
             if (root.isNotEmpty()) {
-                val candidate = File(File(root), DIR_NAME)
+                val candidate = File(File(File(root), MODELS_DIR), DIR_NAME)
                 // 目录存在或父目录可写才采用；否则回退私有目录，避免 native fopen 失败。
                 if (candidate.isDirectory || (candidate.parentFile?.canWrite() == true)) return candidate
             }
@@ -79,7 +83,7 @@ object HandwritingModels {
 
     /** 应用私有外部目录（无需存储权限），也是使用者资料夹不可用时的回退。 */
     private fun privateDir(context: Context): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
+        File(File(File(context.getExternalFilesDir(null) ?: context.filesDir, "rime"), MODELS_DIR), DIR_NAME)
 
     fun modelFile(context: Context): File = File(dir(context), MODEL_FILE)
 
@@ -111,10 +115,20 @@ object HandwritingModels {
         runCatching {
             candidates += File(Environment.getExternalStorageDirectory(), "rime/voice/$DIR_NAME")
         }
+        // 升级前手写模型散落在 <externalFilesDir>/handwriting、<filesDir>/handwriting、
+        // <rime 根>/handwriting；统一后目标为 <rime 根>/models/handwriting，全部纳入迁移。
+        context.getExternalFilesDir(null)?.let {
+            candidates += File(it, DIR_NAME)
+            candidates += File(File(it, "rime"), DIR_NAME)
+        }
+        candidates += File(context.filesDir, DIR_NAME)
         // 私有目录 ↔ 使用者资料夹之间互迁：切换「模型存放位置」后不用重新下载模型。
         candidates += privateDir(context)
         val userRoot = HandwritingSettings.userDirPath(context)
-        if (userRoot.isNotEmpty()) candidates += File(File(userRoot), DIR_NAME)
+        if (userRoot.isNotEmpty()) {
+            candidates += File(File(userRoot), DIR_NAME)
+            candidates += File(File(File(userRoot), MODELS_DIR), DIR_NAME)
+        }
         for (root in candidates) {
             if (root.absolutePath == target.absolutePath) continue
             val model = File(root, MODEL_FILE)

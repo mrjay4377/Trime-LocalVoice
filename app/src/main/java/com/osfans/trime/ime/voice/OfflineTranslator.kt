@@ -19,7 +19,12 @@ import io.github.yinvoker.foxlet.LocalModel
 import io.github.yinvoker.foxlet.ModelFiles
 import io.github.yinvoker.foxlet.TextFormat
 import io.github.yinvoker.foxlet.Threading
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -58,6 +63,100 @@ object OfflineTranslator {
     @Volatile
     private var client: Foxlet? = null
     private val clientMutex = Mutex()
+
+    // ---- 驻留生命周期（与语音 Sherpa 引擎同一套档位语义）----
+    // -1 常驻；-2 跟随键盘（键盘弹出预热 / 收起延迟卸载）；0 用完即卸；>0 空闲 N 分钟后卸载。
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var unloadJob: Job? = null
+
+    /** 当前方向所需语向，用于预热时把所有包加载进内存。 */
+    private fun activePairs(context: Context): List<LanguagePair> {
+        val direction =
+            if (LocalVoiceSettings.isTextTranslateEnabled(context)) {
+                LocalVoiceSettings.textTranslateDirection(context)
+            } else {
+                LocalVoiceSettings.translateDirection(context)
+            }
+        return pairsFor(direction)
+    }
+
+    /** 键盘弹出 / 设置变更后的后台预热：创建客户端并把当前方向的语言包加载进内存。 */
+    fun prewarm(context: Context) {
+        if (!isAvailable()) return
+        if (!LocalVoiceSettings.isTranslateEnabled(context) &&
+            !LocalVoiceSettings.isTextTranslateEnabled(context)
+        ) return
+        scope.launch {
+            runCatching {
+                cancelScheduledUnload()
+                val f = obtain(context)
+                // findUsable 会让 Foxlet 校验并把模型句柄驻留；任一方向都会预热。
+                activePairs(context.applicationContext).forEach { pair -> f.models.findUsable(pair) }
+            }.onFailure { Timber.w(it, "foxlet prewarm failed") }
+        }
+    }
+
+    /** 每次翻译使用后调度卸载；必须与 [prewarm] / [onKeyboardShown] 的取消配合。 */
+    private fun scheduleUnloadByPolicy(context: Context) {
+        val minutes = LocalVoiceSettings.translateKeepAliveMinutes(context)
+        cancelScheduledUnload()
+        when {
+            // 跟随键盘：卸载只由键盘隐藏事件驱动，这里不安排。
+            minutes == LocalVoiceSettings.MODE_FOLLOW_KEYBOARD || minutes == -1 -> Unit
+            // 用完即卸：立即释放（翻译结果已返回，不影响本次调用）。
+            minutes == 0 -> scope.launch { shutdown() }
+            // 空闲 N 分钟：从本次使用重新计时。
+            minutes > 0 -> {
+                val job =
+                    scope.launch {
+                        delay(minutes.toLong() * 60_000L)
+                        shutdown()
+                    }
+                unloadJob = job
+            }
+        }
+    }
+
+    /** 取消待执行的空闲卸载（键盘弹出 / 再次使用 / 切换策略）。 */
+    fun cancelScheduledUnload() {
+        unloadJob?.cancel()
+        unloadJob = null
+    }
+
+    /** 键盘隐藏：仅「跟随键盘」档安排延迟卸载，复用语音的关闭延迟值。 */
+    fun onKeyboardHidden(context: Context) {
+        if (LocalVoiceSettings.translateKeepAliveMinutes(context) != LocalVoiceSettings.MODE_FOLLOW_KEYBOARD) return
+        if (!LocalVoiceSettings.isTranslateEnabled(context) &&
+            !LocalVoiceSettings.isTextTranslateEnabled(context)
+        ) return
+        cancelScheduledUnload()
+        val delayMs = LocalVoiceSettings.unloadDelayMinutes(context).toLong() * 60_000L
+        unloadJob =
+            scope.launch {
+                delay(delayMs)
+                shutdown()
+            }
+    }
+
+    /** 键盘弹出：取消待卸载并预热（跟随键盘档）。 */
+    fun onKeyboardShown(context: Context) {
+        if (LocalVoiceSettings.translateKeepAliveMinutes(context) != LocalVoiceSettings.MODE_FOLLOW_KEYBOARD) return
+        prewarm(context)
+    }
+
+    /** 设置页切换驻留档位后立即收敛：取消计时、释放客户端，并按新档位重新预热。 */
+    fun onPolicyChanged(context: Context) {
+        cancelScheduledUnload()
+        val ctx = context.applicationContext
+        scope.launch {
+            shutdown()
+            val mode = LocalVoiceSettings.translateKeepAliveMinutes(ctx)
+            // 常驻 / 跟随键盘：设置页返回时键盘往往已弹着，不会再触发键盘事件，主动补预热。
+            if (mode == -1 || mode == LocalVoiceSettings.MODE_FOLLOW_KEYBOARD) prewarm(ctx)
+        }
+    }
 
     fun isAvailable(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
@@ -112,6 +211,8 @@ object OfflineTranslator {
         client?.let { return it }
         return clientMutex.withLock {
             client ?: Foxlet.create(context.applicationContext) {
+                // 自动下载模型统一落到 models/foxlet（与老 noBackupFilesDir/translation-models 隔离）。
+                models { directory = modelRoot(context.applicationContext) }
                 translation { threading = Threading.Fixed(2) }
             }.also { client = it }
         }
@@ -141,8 +242,22 @@ object OfflineTranslator {
     // ExternalModel 直接交给 translator，绕开 Foxlet 的 identity / sha256 校验体系，
     // 这样用户手动下载的任意版本（含第三方来源）都能被接受，只要文件齐整。
 
-    /** 本地 ZIP 导入的模型根目录。 */
-    fun importRoot(context: Context): File = File(context.filesDir, "foxlet-import")
+    /**
+     * Foxlet 自动下载模型的统一根目录：`models/foxlet`。
+     * create 时通过 ModelsConfig.directory 显式指定，不再走 Foxlet 默认的
+     * noBackupFilesDir/translation-models。设置页「模型存放位置」也展示此目录。
+     */
+    fun modelRoot(context: Context): File =
+        ModelStorageRoots.resolve(context, "foxlet") {
+            File(context.applicationContext.noBackupFilesDir, "translation-models")
+        }
+
+    /** 本地 ZIP 导入的模型根目录：`models/foxlet-import`，与自动下载分开，避免互相污染。 */
+    fun importRoot(context: Context): File =
+        ModelStorageRoots.resolve(context, "foxlet-import") { File(context.filesDir, "foxlet-import") }
+
+    /** 兼容旧调用名：自动下载目录（设置页展示用）。 */
+    fun autoDownloadRoot(context: Context): File = modelRoot(context)
 
     /** 某语向的本地导入目录。 */
     fun importDir(context: Context, pair: LanguagePair): File =
@@ -323,6 +438,8 @@ object OfflineTranslator {
                 } else {
                     f.translator.translatePivot(text, models[0], models[1])
                 }
+            // 按驻留策略重新计时；结果已算出，卸载即使立即执行也不影响本次返回。
+            scheduleUnloadByPolicy(context)
             restoreDecimalPeriod(result).takeIf { it.isNotBlank() }
         }.onFailure { Timber.w(it, "foxlet translate failed") }.getOrNull()
 
@@ -338,6 +455,7 @@ object OfflineTranslator {
         DECIMAL_PERIOD.replace(text, ".")
 
     suspend fun shutdown() {
+        cancelScheduledUnload()
         clientMutex.withLock {
             client?.let { runCatching { it.shutdown() } }
             client = null

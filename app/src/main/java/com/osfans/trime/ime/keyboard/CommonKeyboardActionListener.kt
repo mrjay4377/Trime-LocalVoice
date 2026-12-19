@@ -15,6 +15,7 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.osfans.trime.R
+import com.osfans.trime.actions.ocr.OcrCaptureActivity
 import com.osfans.trime.actions.ocr.OcrWindow
 import com.osfans.trime.core.KeyModifiers
 import com.osfans.trime.core.RimeApi
@@ -416,8 +417,8 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                     "translate_selected_text" -> translateSelectedText()
                     // 朗读选中文本（离线）：入口在「更多」菜单格子，也支持 command: speak_selected_text。
                     "speak_selected_text" -> speakSelectedText()
-                    // 拍照识字：入口在「更多」菜单格子；这里也支持主题工具栏 command: ocr 直接进入。
-                    "ocr" -> windowManager.attachWindow(OcrWindow(di))
+                    // 拍照识字：拉起全屏拍照页（整个屏幕取景），识别完关页回键盘出 v146 确认卡片。
+                    "ocr" -> launchOcrCapture()
                     else -> handleIntentAction(action.command, arg)                }
             }
 
@@ -440,6 +441,19 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                 } else {
                     windowManager.attachWindow(KeyboardWindow)
                 }
+            }
+
+            /** 拉起全屏拍照识字页（整个屏幕取景）。输入法 Service 启动 Activity 必须带 NEW_TASK。 */
+            private fun launchOcrCapture() {
+                val launched =
+                    runCatching {
+                        service.startActivity(
+                            Intent(service, OcrCaptureActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }.onFailure { Timber.w(it, "ocr: launch full-screen capture failed") }.isSuccess
+                // 降级：极少数 ROM 不允许从 IME 启动 Activity，退回面板内取景，保证功能可用。
+                if (!launched) windowManager.attachWindow(OcrWindow(di))
             }
 
             private fun handleClipboardWindow(arg: String) {

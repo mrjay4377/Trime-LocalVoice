@@ -12,6 +12,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.osfans.trime.data.theme.ColorManager
 import com.osfans.trime.ime.core.TrimeInputMethodService
+import com.osfans.trime.ime.voice.TtsController
 import timber.log.Timber
 
 /**
@@ -58,9 +59,19 @@ object OcrCard {
     @Volatile
     var onClose: (() -> Unit)? = null
 
+    /**
+     * 「翻译」回调：由 OcrWindow 注入，走与剪贴板相同的离线翻译链路。
+     * 不直接持有 CommonKeyboardActionListener，避免单例缓存旧 DI 实例。
+     */
+    @Volatile
+    var onTranslate: ((String) -> Unit)? = null
+
     private var host: ViewGroup? = null
 
     private var edit: EditText? = null
+
+    /** 「排版」操作行，默认隐藏，点卡片上的「排版」按钮展开/收起。 */
+    private var formatRow: View? = null
 
     private var density = 2f
 
@@ -188,6 +199,74 @@ object OcrCard {
             }
     }
 
+    /** 朗读：走现有 TTS 总闸（内置 Kokoro / 系统 TTS），关着时由 TtsController 给出提示。 */
+    fun speak() {
+        val value = text()
+        val svc = service ?: return
+        if (value.isEmpty()) {
+            toast("没有内容")
+            return
+        }
+        TtsController.speak(svc, value)
+    }
+
+    /** 翻译：交给 OcrWindow 注入的回调，与剪贴板翻译共用引擎和方向设置。 */
+    fun translate() {
+        val value = text()
+        if (value.isEmpty()) {
+            toast("没有内容")
+            return
+        }
+        val cb = onTranslate
+        if (cb == null) {
+            toast("翻译暂不可用")
+            return
+        }
+        cb(value)
+    }
+
+    /** 展开/收起「排版」操作行，同时增减卡片高度，避免文本区被挤压。 */
+    private fun toggleFormatRow() {
+        val row = formatRow ?: return
+        val expanding = row.visibility != View.VISIBLE
+        row.visibility = if (expanding) View.VISIBLE else View.GONE
+        card?.let { c ->
+            val lp = c.layoutParams
+            lp.height = dp(if (expanding) CARD_HEIGHT_DP + FORMAT_ROW_DP else CARD_HEIGHT_DP)
+            c.layoutParams = lp
+        }
+    }
+
+    /**
+     * 应用一项排版操作到编辑框全文，结果同步到 pendingText（窗口重建时还能放回来）。
+     * index 对应 OcrTextPostprocess 的 6 个方法。
+     */
+    private fun applyFormat(index: Int) {
+        val box = edit ?: return
+        val source = box.text?.toString().orEmpty()
+        if (source.isEmpty()) {
+            toast("没有内容")
+            return
+        }
+        val result =
+            runCatching {
+                when (index) {
+                    0 -> OcrTextPostprocess.trimLineSpaces(source)
+                    1 -> OcrTextPostprocess.collapseBlankLines(source)
+                    2 -> OcrTextPostprocess.mergeParagraphs(source)
+                    3 -> OcrTextPostprocess.breakByPunctuation(source)
+                    4 -> OcrTextPostprocess.fixChinesePunctuation(source)
+                    5 -> OcrTextPostprocess.removeSpaces(source)
+                    else -> source
+                }
+            }.onFailure { Timber.w(it, "ocr: format $index failed") }
+                .getOrDefault(source)
+        box.setText(result)
+        box.setSelection(box.text.length.coerceAtMost(result.length))
+        pendingText = result
+        toast("已排版")
+    }
+
     /** 上屏：把卡片里的文字发给目标 App（这一次跳过改道），卡片保留可以继续改。 */
     fun commit() {
         val value = text()
@@ -290,6 +369,7 @@ object OcrCard {
                     "清空" to { clear() },
                     "←" to { moveCursor(false) },
                     "→" to { moveCursor(true) },
+                    "排版" to { toggleFormatRow() },
                 ),
                 tint(accent),
                 onAccent,
@@ -301,6 +381,8 @@ object OcrCard {
             buttonRow(
                 parent.context,
                 listOf(
+                    "朗读" to { speak() },
+                    "翻译" to { translate() },
                     "返回" to { retake() },
                     "复制" to { copy() },
                     "上屏" to { commit() },
@@ -311,6 +393,44 @@ object OcrCard {
             ),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP)),
         )
+
+        // 排版操作行：6 项分两行，默认隐藏（卡片高度按两行预留，展开时文本区自动压缩）
+        val formatRoot =
+            LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+        formatRoot.addView(
+            buttonRow(
+                parent.context,
+                listOf(
+                    "清首尾空格" to { applyFormat(0) },
+                    "清多余空行" to { applyFormat(1) },
+                    "合并段落" to { applyFormat(2) },
+                ),
+                tint(keyBg),
+                keyText,
+            ),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP)),
+        )
+        formatRoot.addView(
+            buttonRow(
+                parent.context,
+                listOf(
+                    "按标点换行" to { applyFormat(3) },
+                    "中文标点修正" to { applyFormat(4) },
+                    "删除空格" to { applyFormat(5) },
+                ),
+                tint(keyBg),
+                keyText,
+            ),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP)),
+        )
+        root.addView(
+            formatRoot,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP * 2 + 2)),
+        )
+        formatRow = formatRoot
 
         parent.addView(root)
         card = root
@@ -376,4 +496,7 @@ object OcrCard {
     private const val CARD_HEIGHT_DP = 150
 
     private const val ROW_HEIGHT_DP = 30
+
+    /** 排版操作行高度（两行按钮 + 间距）。 */
+    private const val FORMAT_ROW_DP = ROW_HEIGHT_DP * 2 + 2
 }

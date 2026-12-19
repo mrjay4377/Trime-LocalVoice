@@ -62,6 +62,8 @@ import com.osfans.trime.core.data.DataManager
 import com.osfans.trime.data.theme.ColorManager
 import com.osfans.trime.util.forceShowSelf
 import com.osfans.trime.ime.core.TrimeInputMethodService
+import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
+import com.osfans.trime.ime.voice.TtsController
 import org.kodein.di.DI
 import org.kodein.di.direct
 import org.kodein.di.instance
@@ -94,6 +96,7 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
     override val title: String = "拍照识字"
     private val service: TrimeInputMethodService by instance()
     private val windowManager: BoardWindowManager by instance()
+    private val commonKeyboardActionListener: CommonKeyboardActionListener by instance()
 
     private lateinit var previewView: PreviewView
     private lateinit var maskView: ScanMaskView
@@ -383,6 +386,10 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
             runCatching { resetSession() }
                 .onFailure { Timber.w(it, "ocr: card close reset failed") }
         }
+        // 卡片「翻译」：与剪贴板共用离线翻译链路（总闸、方向、语言包都一致）。
+        OcrCard.onTranslate = { text -> commonKeyboardActionListener.translateClipboardText(text) }
+        // 驻留生命周期：面板挂上按档位预热，隐藏后按档位延迟卸载。
+        OcrRecognizer.onPanelShown(context.applicationContext)
         // 选过图且用户还没主动退出：先把那张图接回来，不要重开相机。
         // 不能只看 galleryRestorePending——它是一次性的，第二次切回来就失效了。
         val pending = if (galleryActive) galleryBitmap else null
@@ -412,6 +419,8 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
         stability.reset()
         scanned = false
         stopCamera()
+        // 面板离开：按「跟随键盘」档安排延迟卸载（其它档不处理）。
+        OcrRecognizer.onPanelHidden(context.applicationContext)
         // 从相册选图时输入法会被收起，窗口 detach；此时要保住那张图，
         // 等重新挂载时恢复。用户主动退出才真正清掉。
         if (galleryMode && galleryBitmap != null) {
@@ -704,6 +713,24 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
         card.addView(editRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val cardActions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        cardActions.addView(
+            button("朗读", 1f) {
+                val text = confirmText()
+                if (text.isNotEmpty()) TtsController.speak(service, text) else toast("没有可朗读的内容")
+            },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(2), dp(6), dp(2), 0) },
+        )
+        cardActions.addView(
+            button("翻译", 1f) {
+                val text = confirmText()
+                if (text.isNotEmpty()) {
+                    commonKeyboardActionListener.translateClipboardText(text)
+                } else {
+                    toast("没有可翻译的内容")
+                }
+            },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(2), dp(6), dp(2), 0) },
+        )
         cardActions.addView(
             button("返回", 1f) { hideConfirm() },
             LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(2), dp(6), dp(2), 0) },
@@ -1615,7 +1642,10 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
         }
         lastResult = clean
         Timber.d("recognized ${clean.length} chars")
-        // 识别成功后离开相机，换成「键盘 + 上方确认卡片」（卡片可编辑、可重拍）
+        // 一次识别完成：按驻留档位（用完即卸 / 空闲 N 分钟）调度模型卸载。
+        OcrRecognizer.onRecognized(context.applicationContext)
+        // 恢复 v146 呈现路径：识别成功后离开相机，换成「键盘 + 上方确认卡片」。
+        // v155 曾误改为面板内 showConfirm，与 v146 的键盘上方卡片效果不符，现回退。
         val inputView = service.currentInputView
         Timber.d("onRecognized len=" + clean.length +
                 " inputView=" + (inputView != null) +
@@ -1736,7 +1766,12 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
 
     /** 只在内容真的变了的时候改文字，避免每 700ms 触发一次重绘。 */
     /** 取景提示语：单字模式提示对准方格。 */
-    private fun alignHint(): String = if (singleCharMode) "将单字对准中间方框" else "将文字对准中间框"
+    private fun alignHint(): String =
+        if (singleCharMode) {
+            "将单字对准中间方框"
+        } else {
+            "将文字对准中间框"
+        }
 
     /** 在「整段」与「单字」之间切换取景框。 */
     /** 把取景模式复位成「整段」，并同步遮罩、按钮文字与提示语。 */
@@ -1908,27 +1943,88 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
 
     // ------------------------------------------------------------ 识别模型管理
 
-    /** 识别模型管理入口：手动下载链接、本地 ZIP 导入、本地文件导入、删除。 */
+    /**
+     * 在输入法窗口上弹对话框。OCR 面板挂在 IME 上，`context` 是 Service 上下文，直接
+     * `AlertDialog.show()` 会因 window token 为 null 抛 BadTokenException 崩溃；
+     * 必须走 [TrimeInputMethodService.showDialog]，它会重挂到 IME 窗口的 token 上。
+     */
+    private fun showModelDialog(dialog: AlertDialog) {
+        runCatching { service.showDialog(dialog) }
+            .onFailure {
+                Timber.w(it, "ocr: show dialog failed")
+                runCatching { dialog.dismiss() }
+            }
+    }
+
+    /** 识别模型管理入口：一键下载安装、手动下载链接、本地 ZIP 导入、本地文件导入、删除。 */
     private fun showModelMenu() {
+        val installed = OcrModelStore.entry(context).ready
+        val installLabel = if (installed) "重新安装模型（约 31MB）" else "下载并安装模型（约 31MB）"
         val entries =
             arrayOf(
+                installLabel,
                 "手动下载（复制链接）",
                 "从本地导入 ZIP",
                 "从本地导入模型文件（多选）",
                 "删除识别模型",
             )
-        AlertDialog.Builder(context)
-            .setTitle("识别模型")
-            .setItems(entries) { _, which ->
-                when (which) {
-                    0 -> showManualDownload()
-                    1 -> launchModelPicker(multi = false)
-                    2 -> launchModelPicker(multi = true)
-                    3 -> confirmDeleteModel()
+        showModelDialog(
+            AlertDialog.Builder(context)
+                .setTitle("识别模型")
+                .setItems(entries) { _, which ->
+                    when (which) {
+                        0 -> installModelWithConfirm(installed)
+                        1 -> showManualDownload()
+                        2 -> launchModelPicker(multi = false)
+                        3 -> launchModelPicker(multi = true)
+                        4 -> confirmDeleteModel()
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .create(),
+        )
+    }
+
+    /** 一键下载并安装：先确认（已安装时提示会覆盖），后台下载 + 校验 + 加载，进度显示在提示行。 */
+    private fun installModelWithConfirm(installed: Boolean) {
+        showModelDialog(
+            AlertDialog.Builder(context)
+                .setTitle(if (installed) "重新安装识别模型" else "下载并安装识别模型")
+                .setMessage(
+                    "将从网络下载 PP-OCRv6 small 的识别模型与方向模型（约 31MB），自动校验并安装。" +
+                        if (installed) "\n\n已安装的模型会被覆盖。" else "",
+                )
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("下载并安装") { _, _ -> installModels() }
+                .create(),
+        )
+    }
+
+    /** 后台下载主模型 + 方向模型并加载；进度走 [OcrModelStore.downloadProgress]。 */
+    private fun installModels() {
+        setMessage("正在下载识别模型 0%…")
+        val appContext = context.applicationContext
+        OcrModelStore.downloadProgress = { current, total, name ->
+            val percent = if (total > 0) (current * 100 / total).toInt() else 0
+            Handler(Looper.getMainLooper()).post {
+                if (isPanelVisible) setMessage("下载 $name $percent%")
+            }
+        }
+        modelWarmup.execute {
+            val entry = OcrModelStore.ensureInstalled(appContext)
+            OcrModelStore.ensureCls(appContext)
+            val ready = OcrRecognizer.ensureReady(appContext)
+            OcrModelStore.downloadProgress = null
+            Handler(Looper.getMainLooper()).post {
+                if (entry.ready && ready) {
+                    toast("识别模型已安装")
+                    if (isPanelVisible) setMessage("识别模型已就绪，对准文字拍照")
+                } else {
+                    toast("模型安装失败，检查网络后重试")
+                    if (isPanelVisible) setMessage("识别模型安装失败，可在「模型」里重试")
                 }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
     }
 
     /** 手动下载：逐个源列出完整地址，点某一项即复制该地址。 */
@@ -1939,15 +2035,17 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
             return
         }
         val labels = rows.map { "${it.first}\n${it.second}" }.toTypedArray()
-        AlertDialog.Builder(context)
-            .setTitle("手动下载识别模型")
-            .setMessage("点某一项即复制该地址；下载好后用「从本地导入 ZIP」装回。")
-            .setItems(labels) { _, which ->
-                copyText(rows[which].second)
-                toast("已复制下载链接")
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        showModelDialog(
+            AlertDialog.Builder(context)
+                .setTitle("手动下载识别模型")
+                .setMessage("点某一项即复制该地址；下载好后用「从本地导入 ZIP」装回。")
+                .setItems(labels) { _, which ->
+                    copyText(rows[which].second)
+                    toast("已复制下载链接")
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .create(),
+        )
     }
 
     private fun copyText(text: String) {
@@ -2000,20 +2098,22 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
     }
 
     private fun confirmDeleteModel() {
-        AlertDialog.Builder(context)
-            .setTitle("删除识别模型")
-            .setMessage("将从应用私有目录删除 PP-OCRv5 模型（约 21.5MB），下次拍照会重新下载。")
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("删除") { _, _ ->
-                OcrRecognizer.release()
-                OcrModelStore.delete(context.applicationContext)
-                toast("识别模型已删除")
-                if (isPanelVisible) setMessage("识别模型已删除，下次拍照会重新下载")
-            }
-            .show()
+        showModelDialog(
+            AlertDialog.Builder(context)
+                .setTitle("删除识别模型")
+                .setMessage("将从应用私有目录删除 PP-OCRv6 模型（约 31MB），下次拍照会重新下载。")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("删除") { _, _ ->
+                    OcrRecognizer.release()
+                    OcrModelStore.delete(context.applicationContext)
+                    toast("识别模型已删除")
+                    if (isPanelVisible) setMessage("识别模型已删除，下次拍照会重新下载")
+                }
+                .create(),
+        )
     }
 
-    /** 选好图回到面板：解码 → 进对齐界面（图片原样进来，朝向由用户自己调）。 */
+    /** 选好图回到面板：解码 → 直接对整张图识别（不再进对齐界面等用户手动框选）。 */
     private fun onGalleryPicked(uri: Uri) {
         OcrPermissionActivity.pickCallback = null
         val bitmap = runCatching { decodeSampled(uri, MAX_GALLERY_SIDE) }.getOrNull()
@@ -2022,10 +2122,15 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
             return
         }
         Timber.d("gallery picked " + bitmap.width + "x" + bitmap.height)
-        // 新选的一张图：旧的缩放/旋转对不上，清掉重新居中
+        // 用户要求：相册导入后直接识别，不再等用户手动点「识别」。
+        // v157 起引擎已修好（cls/beam/deskew 强制关闭，走 v146 贪心），整图直识恢复可靠；
+        // 识别前 Kotlin 侧会把长边压到 1280，规避早期整图 OOM。
+        // 若模型就绪但确实没认出字，再退回对齐界面让用户手动框选。
         galleryMatrix = null
         gallerySingle = false
-        showGallery(bitmap)
+        galleryBitmap = bitmap
+        galleryActive = true
+        ensureAttached()
         // 系统相册会把输入法收起。相册 Activity 退出与系统收起输入法之间有竞态（日志里出现过
         // 「要回窗口」7ms 后又 onDetached），所以分几档延迟重试，直到窗口真的回来为止。
         val handler = Handler(Looper.getMainLooper())
@@ -2041,6 +2146,41 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
                 },
                 delay,
             )
+        }
+        // 导入即识别：整图直接送引擎，走和拍照一样的结果卡片；没认出来再退回对齐界面手动框。
+        recognizeImage(bitmap, singleCharMode) {
+            showGallery(bitmap, ensureAttach = false)
+        }
+    }
+
+    /**
+     * 对整张图片跑一次识别（相册导入专用，不裁取景框）。结果回主线程走 [onRecognized]。
+     * [onEmpty] 只在「模型就绪但没认出字」时触发，用来退回对齐界面让用户手动框选。
+     */
+    private fun recognizeImage(
+        bitmap: Bitmap,
+        single: Boolean,
+        onEmpty: (() -> Unit)? = null,
+    ) {
+        setMessage("识别中…")
+        val appContext = context.applicationContext
+        ocrExecutor.execute {
+            var ready = waitForModelReady(120_000)
+            if (!ready) ready = OcrRecognizer.ensureReady(appContext)
+            val value = if (ready) OcrRecognizer.recognize(bitmap, single) else null
+            val message = if (!ready) OcrRecognizer.lastError else null
+            Timber.d("gallery: full-image ready=" + ready + " chars=" + (value?.length ?: -1))
+            Handler(Looper.getMainLooper()).post {
+                // 相册 Activity 退出后输入法常被系统收起，识别完再叫一次回来显示结果卡片。
+                runCatching {
+                    if (!service.isInputViewShown) service.forceShowSelf()
+                }.onFailure { Timber.w(it, "forceShowSelf after recognize failed") }
+                if (value.isNullOrBlank() && message == null && onEmpty != null) {
+                    onEmpty()
+                } else {
+                    onRecognized(value, message)
+                }
+            }
         }
     }
 
@@ -2304,6 +2444,7 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
             if (w <= 0f || h <= 0f) return
             rect.set(currentFrameRect())
 
+            // v148 行为：压暗框外四周，突出中间取景框。
             paint.color = maskColor
             canvas.drawRect(0f, 0f, w, rect.top, paint)
             canvas.drawRect(0f, rect.bottom, w, h, paint)

@@ -24,6 +24,7 @@ import com.osfans.trime.ime.core.TrimeInputMethodService
 import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
 import com.osfans.trime.ime.keyboard.KeyboardWindow
 import com.osfans.trime.ime.segments.SegmentsWindow
+import com.osfans.trime.ime.voice.TtsController
 import com.osfans.trime.ime.window.BoardWindow
 import com.osfans.trime.ime.window.BoardWindowManager
 import com.osfans.trime.ui.main.ClipEditActivity
@@ -90,6 +91,11 @@ class ClipboardWindow(di: DI, private val initialTab: Int = 0) : BoardWindow.Bar
                 commonKeyboardActionListener.translateClipboardText(text)
             }
 
+            override fun onSpeak(bean: DatabaseBean) {
+                val text = bean.text ?: return
+                TtsController.speak(service, text)
+            }
+
             override fun onSegment(bean: DatabaseBean) {
                 val text = bean.text ?: return
                 windowManager.attachWindow(SegmentsWindow(di, text))
@@ -131,6 +137,11 @@ class ClipboardWindow(di: DI, private val initialTab: Int = 0) : BoardWindow.Bar
             override fun onTranslate(bean: DatabaseBean) {
                 val text = bean.text ?: return
                 commonKeyboardActionListener.translateClipboardText(text)
+            }
+
+            override fun onSpeak(bean: DatabaseBean) {
+                val text = bean.text ?: return
+                TtsController.speak(service, text)
             }
 
             override fun onSegment(bean: DatabaseBean) {

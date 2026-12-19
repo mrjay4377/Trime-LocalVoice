@@ -319,6 +319,22 @@ object LocalVoiceSettings {
             .putString("text_translate_direction", if (value in TRANSLATE_DIRECTIONS) value else "auto")
             .apply()
 
+    /**
+     * 翻译模型驻留策略，档位语义与语音 [keepAliveMinutes] 完全一致：
+     * -1 常驻内存；-2 跟随键盘（键盘弹出预热 / 收起后延迟卸载）；0 用完即卸；>0 空闲 N 分钟后卸载。
+     * 默认跟随键盘：翻译一次后不重复加载语言包，键盘收起后释放，避免长期占用几十 MB。
+     */
+    fun translateKeepAliveMinutes(context: Context): Int =
+        prefs(context).getInt("translate_keep_alive", MODE_FOLLOW_KEYBOARD)
+
+    fun setTranslateKeepAliveMinutes(context: Context, value: Int) {
+        val normalized = if (value > 0) value.coerceIn(1, MAX_CUSTOM_KEEP_ALIVE_MINUTES) else value
+        prefs(context).edit().putInt("translate_keep_alive", normalized).apply()
+        // 切换档位后立即按新策略收敛：取消旧计时，并释放已驻留的 Foxlet 客户端，
+        // 下次翻译按新档位重新加载（0 档用完即卸，其余档由后续翻译/键盘事件重新预热）。
+        OfflineTranslator.onPolicyChanged(context)
+    }
+
     // ---- 离线朗读（TTS）----
 
     /** 朗读总开关：关闭后所有朗读入口都不生效（含菜单、候选、识别、翻译）。默认关。 */
@@ -348,6 +364,37 @@ object LocalVoiceSettings {
 
     fun setTtsSpeed(context: Context, value: Float) =
         prefs(context).edit().putFloat("tts_speed", value.coerceIn(0.6f, 1.6f)).apply()
+
+    /** Kokoro 音色编号（v1_1 共 103 位：0–102，默认 3 = zf_001 中文女声）。 */
+    fun ttsSpeaker(context: Context): Int =
+        prefs(context).getInt("tts_speaker", 3).coerceIn(0, 102)
+
+    fun setTtsSpeaker(context: Context, value: Int) =
+        prefs(context).edit().putInt("tts_speaker", value.coerceIn(0, 102)).apply()
+
+    /** 朗读引擎："builtin" = 内置 Kokoro 离线模型；"system" = 设备系统 TTS 引擎。默认 builtin。 */
+    fun ttsEngine(context: Context): String {
+        val p = prefs(context)
+        // 一次性迁移：此前试过系统 TTS 的用户可能停留在 system，新版本默认回到内置 Kokoro。
+        // 只重置一次；之后用户若主动切到 system，不再被强制改回。
+        if (!p.getBoolean("tts_engine_builtin_migrated", false)) {
+            p.edit()
+                .putString("tts_engine", "builtin")
+                .putBoolean("tts_engine_builtin_migrated", true)
+                .apply()
+        }
+        return p.getString("tts_engine", "builtin") ?: "builtin"
+    }
+
+    fun setTtsEngine(context: Context, value: String) =
+        prefs(context).edit().putString("tts_engine", if (value == "system") "system" else "builtin").apply()
+
+    /** 系统 TTS 具体引擎包名；空串 = 系统默认引擎。 */
+    fun systemTtsEngine(context: Context): String =
+        prefs(context).getString("system_tts_engine", "") ?: ""
+
+    fun setSystemTtsEngine(context: Context, value: String) =
+        prefs(context).edit().putString("system_tts_engine", value).apply()
 
     // ---- 热词 / 上下文提示（全部本地处理，不联网） ----
 

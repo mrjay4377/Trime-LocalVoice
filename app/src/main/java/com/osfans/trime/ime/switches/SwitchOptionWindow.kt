@@ -12,12 +12,13 @@ import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.osfans.trime.R
 import com.osfans.trime.core.RimeApi
-import com.osfans.trime.actions.ocr.OcrWindow
+import timber.log.Timber
 import com.osfans.trime.core.RimeConfig
 import com.osfans.trime.core.RimeMessage
 import com.osfans.trime.core.SchemaItem
 import com.osfans.trime.daemon.RimeSession
 import com.osfans.trime.daemon.launchOnReady
+import com.osfans.trime.actions.ocr.OcrWindow
 import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.handwriting.HandwritingSettings
 import com.osfans.trime.data.theme.ThemeScope
@@ -351,12 +352,18 @@ class SwitchOptionWindow(di: DI) :
                         }
 
                         SwitchOptionEntry.Static.Type.Ocr -> {
-                            // 进相机面板（拍照识字）。已在面板时点它回键盘，与手写一致。
-                            if (windowManager.currentWindowIs(OcrWindow::class.java)) {
-                                windowManager.attachWindow(KeyboardWindow)
-                            } else {
-                                windowManager.attachWindow(OcrWindow(di))
-                            }
+                            // 拍照识字：拉起全屏拍照页（整个屏幕取景），识别完关页回键盘出 v146 确认卡片。
+                            // 从 IME Service 启动 Activity 必须带 NEW_TASK；失败则退回面板内取景。
+                            val launched =
+                                runCatching {
+                                    service.startActivity(
+                                        android.content.Intent(
+                                            service,
+                                            com.osfans.trime.actions.ocr.OcrCaptureActivity::class.java,
+                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }.onFailure { Timber.w(it, "ocr: launch full-screen capture failed") }.isSuccess
+                            if (!launched) windowManager.attachWindow(OcrWindow(di))
                         }
                     }
 

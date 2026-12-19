@@ -23,6 +23,14 @@ object OcrPrefs {
     private const val K_FRAME_WIDTH = "frame_width"
     private const val K_FRAME_HEIGHT = "frame_height"
     private const val K_FRAME_OFFSET = "frame_offset"
+    private const val K_KEEP_ALIVE = "keep_alive"
+    private const val K_DET_QUALITY = "det_quality"
+    private const val K_USE_CLS = "use_cls"
+    private const val K_USE_BEAM = "use_beam"
+    private const val K_USE_DESKEW = "use_deskew"
+    private const val K_TRADITIONAL = "traditional_output"
+    private const val K_AUTO_SPACE = "auto_space"
+    private const val K_FULLSCREEN = "fullscreen"
 
     /** 单字模式方框边长占预览高度的比例。 */
     const val DEFAULT_SINGLE_RATIO = 0.32f
@@ -92,11 +100,6 @@ object OcrPrefs {
         get() = p().getFloat(K_BOX, DEFAULT_BOX).coerceIn(0.10f, 0.90f)
         set(v) = p().edit().putFloat(K_BOX, v.coerceIn(0.10f, 0.90f)).apply()
 
-    /**
-     * 确认卡片的不透明度（30–100）。
-     *
-     * 卡片浮在键盘上方，会挡住 App 自己的输入框（QQ 里尤其明显），调低能透出底下的内容。
-     */
     /** 提示文字背景不透明度，0–100。 */
     var hintAlpha: Int
         get() = p().getInt(K_HINT_ALPHA, DEFAULT_HINT_ALPHA).coerceIn(0, 100)
@@ -117,7 +120,88 @@ object OcrPrefs {
         get() = p().getInt(K_FRAME_OFFSET, DEFAULT_FRAME_OFFSET).coerceIn(-25, 25)
         set(value) = p().edit().putInt(K_FRAME_OFFSET, value.coerceIn(-25, 25)).apply()
 
+    /**
+     * 确认卡片的不透明度（30–100）。
+     *
+     * 卡片浮在键盘上方，会挡住 App 自己的输入框（QQ 里尤其明显），调低能透出底下的内容。
+     */
     var cardOpacity: Int
         get() = p().getInt(K_CARD_OPACITY, DEFAULT_CARD_OPACITY).coerceIn(30, 100)
         set(v) = p().edit().putInt(K_CARD_OPACITY, v.coerceIn(30, 100)).apply()
+
+    /**
+     * 识别模型驻留策略，档位语义与语音 / 翻译完全一致：
+     * -1 常驻内存；-2 跟随键盘（面板挂上预热 / 隐藏后延迟卸载）；0 用完即卸；>0 空闲 N 分钟后卸载。
+     * 默认跟随键盘；-2 的卸载延迟复用语音的 unloadDelayMinutes。
+     */
+    var keepAliveMinutes: Int
+        get() = p().getInt(K_KEEP_ALIVE, -2)
+        set(value) {
+            val normalized = if (value > 0) value.coerceIn(1, 1440) else value
+            p().edit().putInt(K_KEEP_ALIVE, normalized).apply()
+            // 切档位后立即收敛：取消旧计时、释放已加载模型，下次按新档位重新预热。
+            OcrRecognizer.onPolicyChanged()
+        }
+
+    // ---- 第二档 / 第三档：识别率增强 ----
+
+    /** det 分辨率档位：0 省电(0.5M 像素) / 1 均衡(1M) / 2 高精度(4M，密排小字更清楚)。 */
+    var detQuality: Int
+        get() = p().getInt(K_DET_QUALITY, 1).coerceIn(0, 2)
+        set(value) {
+            p().edit().putInt(K_DET_QUALITY, value.coerceIn(0, 2)).apply()
+            OcrRecognizer.applyOptions()
+        }
+
+    /** det 输入最大面积（像素），随档位变化，下发给 native。 */
+    val detMaxArea: Float
+        get() = when (detQuality) {
+            0 -> 524_288f
+            2 -> 4_194_304f
+            else -> 1_048_576f
+        }
+
+    /** 方向分类：倒置/竖排文字自动摆正（需方向模型，未装时自动跳过）。 */
+    var useCls: Boolean
+        get() = p().getBoolean(K_USE_CLS, true)
+        set(value) {
+            p().edit().putBoolean(K_USE_CLS, value).apply()
+            OcrRecognizer.applyOptions()
+        }
+
+    /** CTC prefix beam search：替代逐帧贪心，形近字/同音字更准（略慢）。 */
+    var useBeamSearch: Boolean
+        get() = p().getBoolean(K_USE_BEAM, true)
+        set(value) {
+            p().edit().putBoolean(K_USE_BEAM, value).apply()
+            OcrRecognizer.applyOptions()
+        }
+
+    /** 旋转框矫正：按文本行主轴角度做小角度摆正（斜拍更准）。 */
+    var useDeskew: Boolean
+        get() = p().getBoolean(K_USE_DESKEW, true)
+        set(value) {
+            p().edit().putBoolean(K_USE_DESKEW, value).apply()
+            OcrRecognizer.applyOptions()
+        }
+
+    /** 识别结果转为繁体输出（字典本身已含繁体；此项对结果做简→繁转换）。 */
+    var traditionalOutput: Boolean
+        get() = p().getBoolean(K_TRADITIONAL, false)
+        set(value) = p().edit().putBoolean(K_TRADITIONAL, value).apply()
+
+    /** 中英文之间自动补空格（CJK ↔ 拉丁/数字交界处）。默认开。 */
+    var autoSpace: Boolean
+        get() = p().getBoolean(K_AUTO_SPACE, true)
+        set(value) = p().edit().putBoolean(K_AUTO_SPACE, value).apply()
+
+    /**
+     * 全屏取景 / 全图识别：v153 起彻底废弃，恒为 false。
+     * 整图识别在输入法受限进程里易 OOM / 小字认不出，已回退到 v148 的小框裁切。
+     * 保留此属性只是为了兼容旧偏好读取，设置页入口已移除。
+     */
+    @Suppress("unused")
+    var fullScreen: Boolean
+        get() = false
+        set(value) = p().edit().putBoolean(K_FULLSCREEN, false).apply()
 }

@@ -2,16 +2,19 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// 拍照识字的模型文件（PP-OCRv5 det + rec + 字典）。
+// 拍照识字的模型文件（PP-OCRv6 small det + rec + 字典）。
 //
-// 目录：`filesDir/ocr/ppocr-v5/`。模型不打包进 APK（省 21.5MB），
-// 首次使用时从 CNB / GitHub 双源下载到 filesDir，之后一直用磁盘上的副本 ——
+// 目录：`<模型根目录>/ocr/ppocr-v6/`。模型根目录跟随语音「模型存放用户目录」策略
+// （开启且已授权「所有文件访问」时为使用者资料夹，否则应用私有 filesDir），
+// 与 OCR / 标点 / 翻译 / 朗读模型一致。模型不打包进 APK（省约 31MB），
+// 首次使用时从 CNB / GitHub 双源下载，之后一直用磁盘上的副本 ——
 // onnxruntime 直接从文件加载，省一份内存。
 // 模型来自 PaddleOCR（Apache-2.0），本仓仅做转发托管，NOTICE 见 assets/ocr/PP-OCR-NOTICE.txt。
 package com.osfans.trime.actions.ocr
 
 import android.content.Context
 import android.net.Uri
+import com.osfans.trime.ime.voice.ModelStorageRoots
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -22,29 +25,46 @@ import java.util.zip.ZipInputStream
 import timber.log.Timber
 
 object OcrModelStore {
-    const val VERSION_V5 = "ppocr-v5"
+    const val VERSION_V5 = "ppocr-v5" // 旧版目录保留兼容，仅用于读取/删除旧模型
+    const val VERSION_V6 = "ppocr-v6"
+    const val VERSION = VERSION_V6
 
-    const val DET_FILE = "ch_PP-OCRv5_det_mobile.onnx"
-    const val REC_FILE = "ch_PP-OCRv5_rec_mobile.onnx"
-    const val CHARS_FILE = "ppocrv5-characters.txt"
+    // PP-OCRv6 small（PaddleOCR 官方 ONNX，经 neavo/neavo 镜像，Apache-2.0）。
+    // 输出为纯 CTC [1,T,18709]，与 V5 native 解码完全兼容（blank=0）。
+    const val DET_FILE = "PP-OCRv6_det_small.onnx"
+    const val REC_FILE = "PP-OCRv6_rec_small.onnx"
+    const val CHARS_FILE = "ppocrv6_dict.txt"
+    /** 文本行方向分类模型（PP-OCR mobile v2 cls，0/90/180/270），可选，约 0.56MB。 */
+    const val CLS_FILE = "ch_ppocr_mobile_v2.0_cls_infer.onnx"
 
-    /** CNB 国内直连基址（302 → asset.cnb.cool CDN，国内无代理直连，与语音模型同源）。 */
-    private const val CNB_BASE =
-        "https://cnb.cool/trime-models/trime/-/releases/download/ocr-models/"
+    /** HF 镜像基址（国内直连，RapidAI 官方 PP-OCRv6 ONNX 镜像）。 */
+    private const val HF_MIRROR_BASE =
+        "https://hf-mirror.com/neavo/PP-OCRv6-ONNX/resolve/f8d7df21b3cde6d331224b5728d7dffb8058b8d1"
 
-    /** GitHub 兜底基址（本仓 release 资产）。 */
-    private const val GITHUB_BASE =
-        "https://github.com/mrjay4377/Trime-LocalVoice/releases/download/ocr-models/"
+    /** jsdelivr 兜底基址（GitHub 内容 CDN，国内可达）。 */
+    private const val JSDELIVR_BASE =
+        "https://cdn.jsdelivr.net/gh/neavo/PP-OCRv6-ONNX@f8d7df21b3cde6d331224b5728d7dffb8058b8d1"
 
-    /** 逐文件规格（大小 / SHA-256），来源 Cyletix/CyIME（PaddleOCR，Apache-2.0）。 */
+    /** 字典来自 PaddleOCR 官方仓库（jsdelivr 镜像）。 */
+    private const val DICT_URL =
+        "https://cdn.jsdelivr.net/gh/PaddlePaddle/PaddleOCR@main/ppocr/utils/dict/ppocrv6_dict.txt"
+
+    /** cls 方向模型来自 xberg-io 镜像（HF / jsdelivr 双源）。 */
+    private const val CLS_HF_BASE =
+        "https://hf-mirror.com/xberg-io/paddleocr-onnx-models/resolve/main"
+    private const val CLS_JSDELIVR_BASE =
+        "https://cdn.jsdelivr.net/gh/xberg-io/paddleocr-onnx-models@main"
+
+    /** 逐文件规格（大小 / SHA-256），来源 PaddleOCR 官方 / RapidAI 镜像（Apache-2.0）。 */
     private data class Spec(val fileName: String, val sizeBytes: Long, val sha256: String)
 
-    private val SPECS =
-        listOf(
-            Spec(DET_FILE, 4_819_576L, "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"),
-            Spec(REC_FILE, 16_631_306L, "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5"),
-            Spec(CHARS_FILE, 74_012L, "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b"),
-        )
+    private val DET_SPEC = Spec(DET_FILE, 9_929_594L, "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f")
+    private val REC_SPEC = Spec(REC_FILE, 21_234_383L, "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884")
+    private val CHARS_SPEC = Spec(CHARS_FILE, 74_947L, "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d")
+    private val CLS_SPEC = Spec(CLS_FILE, 585_532L, "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c")
+
+    /** 主模型（det/rec/字典）——缺一不可。 */
+    private val SPECS = listOf(DET_SPEC, REC_SPEC, CHARS_SPEC)
 
     /** 下载进度回调（当前字节数 / 总字节数 / 正在下载的文件名）。UI 在后台线程被调。 */
     @Volatile
@@ -62,27 +82,35 @@ object OcrModelStore {
         val det: File,
         val rec: File,
         val chars: File,
+        val cls: File,
         val builtin: Boolean,
     ) {
         val ready: Boolean
             get() = det.isFile && det.length() > 0 && rec.isFile && rec.length() > 0 &&
                 chars.isFile && chars.length() > 0
 
+        /** 方向分类模型是否已安装（可选，缺失不影响主识别）。 */
+        val clsReady: Boolean
+            get() = cls.isFile && cls.length() > 0
+
         val sizeBytes: Long
-            get() = det.length() + rec.length() + chars.length()
+            get() = det.length() + rec.length() + chars.length() + if (clsReady) cls.length() else 0L
     }
 
-    fun root(context: Context): File = File(context.filesDir, "ocr")
+    /** 模型根目录：跟随语音「模型存放用户目录」策略，优先使用者资料夹 / ocr。 */
+    fun root(context: Context): File =
+        ModelStorageRoots.resolve(context, "ocr") { File(context.filesDir, "ocr") }
 
     fun dirFor(context: Context, version: String): File = File(root(context), version)
 
-    fun entry(context: Context, version: String = VERSION_V5): Entry {
+    fun entry(context: Context, version: String = VERSION): Entry {
         val dir = dirFor(context, version)
         return Entry(
             version = version,
             det = File(dir, DET_FILE),
             rec = File(dir, REC_FILE),
             chars = File(dir, CHARS_FILE),
+            cls = File(dir, CLS_FILE),
             builtin = false,
         )
     }
@@ -90,7 +118,7 @@ object OcrModelStore {
     /**
      * 确保模型已就绪：全部文件存在且大小/SHA-256 符合即返回；否则逐个从
      * CNB → GitHub 下载（断点续传，校验 SHA-256，失败换下一个源）。
-     * 阻塞调用（21.5MB），应在后台线程执行。
+     * 阻塞调用（约 31MB），应在后台线程执行。
      */
     fun ensureInstalled(context: Context): Entry {
         val entry = entry(context)
@@ -111,6 +139,18 @@ object OcrModelStore {
         return entry
     }
 
+    /**
+     * 确保方向分类模型已就绪（可选）。失败静默返回 false，不影响主识别链路。
+     * 阻塞调用，应在后台线程；下载进度同样走 [downloadProgress]。
+     */
+    fun ensureCls(context: Context): Boolean {
+        val entry = entry(context)
+        if (entry.clsReady && sha256(entry.cls) == CLS_SPEC.sha256) return true
+        val dir = entry.cls.parentFile ?: return false
+        if (!dir.isDirectory && !dir.mkdirs()) return false
+        return download(CLS_SPEC, entry.cls)
+    }
+
     private fun specsMatch(entry: Entry): Boolean {
         val files =
             mapOf(
@@ -124,13 +164,29 @@ object OcrModelStore {
         }
     }
 
+    /** 某文件的候选下载地址（优先国内镜像，逐个兜底）。 */
+    private fun urlsFor(spec: Spec): List<String> =
+        when (spec.fileName) {
+            CHARS_FILE -> listOf(DICT_URL)
+            CLS_FILE -> listOf(
+                "$CLS_HF_BASE/$CLS_FILE",
+                "$CLS_JSDELIVR_BASE/$CLS_FILE",
+            )
+            else -> {
+                val path = if (spec.fileName == DET_FILE) "det" else "rec"
+                listOf(
+                    "$HF_MIRROR_BASE/$path/${spec.fileName}",
+                    "$JSDELIVR_BASE/$path/${spec.fileName}",
+                )
+            }
+        }
+
     private fun download(spec: Spec, target: File): Boolean {
-        for (base in listOf(CNB_BASE, GITHUB_BASE)) {
-            val url = base + spec.fileName
+        for (url in urlsFor(spec)) {
             try {
                 if (fetch(url, spec, target)) return true
             } catch (error: Throwable) {
-                Timber.w(error, "ocr: download %s from %s failed", spec.fileName, base)
+                Timber.w(error, "ocr: download %s from %s failed", spec.fileName, url)
             }
         }
         Timber.e("ocr: all sources failed for %s", spec.fileName)
@@ -192,16 +248,20 @@ object OcrModelStore {
             ""
         }
 
-    fun delete(context: Context, version: String = VERSION_V5): Boolean =
+    fun delete(context: Context, version: String = VERSION): Boolean =
         dirFor(context, version).deleteRecursively()
 
-    /** 手动下载入口列表：(标签, 完整 URL)，每个文件 × CNB / GitHub 双源。 */
+    /** 手动下载入口列表：(标签, 完整 URL)，每个文件的全部候选源。 */
     fun manualDownloadUrls(): List<Pair<String, String>> =
-        SPECS.flatMap { spec ->
-            listOf(
-                "CNB · ${spec.fileName}" to CNB_BASE + spec.fileName,
-                "GitHub · ${spec.fileName}" to GITHUB_BASE + spec.fileName,
-            )
+        (SPECS + CLS_SPEC).flatMap { spec ->
+            urlsFor(spec).mapIndexed { index, url ->
+                val tag = when (spec.fileName) {
+                    CHARS_FILE -> "字典"
+                    CLS_FILE -> "方向模型"
+                    else -> if (index == 0) "HF镜像" else "jsdelivr"
+                }
+                "$tag · ${spec.fileName}" to url
+            }
         }
 
     /**
@@ -213,7 +273,7 @@ object OcrModelStore {
      */
     fun importFromUris(context: Context, uris: List<Uri>): Boolean {
         if (uris.isEmpty()) return false
-        val dir = dirFor(context, VERSION_V5)
+        val dir = dirFor(context, VERSION)
         if (!dir.isDirectory && !dir.mkdirs()) return false
         val zip = File(context.cacheDir, "ocr_import.zip")
         val tmp = File(context.cacheDir, "ocr_import_extract")

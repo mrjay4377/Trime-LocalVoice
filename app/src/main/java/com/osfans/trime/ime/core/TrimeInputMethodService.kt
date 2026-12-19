@@ -45,6 +45,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import com.osfans.trime.actions.ocr.OcrCard
+import com.osfans.trime.actions.ocr.OcrCaptureBridge
 import com.osfans.trime.core.KeyModifiers
 import com.osfans.trime.core.KeyValue
 import com.osfans.trime.core.RimeApi
@@ -240,6 +241,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         registerReceiver()
         super.onCreate()
         Timber.d("onCreate")
+        // 全屏拍照识字页的结果桥接：Activity 关闭后键盘回来时在这里提交文字。
+        OcrCaptureBridge.bind(this)
         decorView = window.window!!.decorView
         contentView = decorView.findViewById(android.R.id.content)
         lastKnownConfig = Configuration(resources.configuration)
@@ -695,6 +698,19 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
                 // anchor CandidatesView to bottom-left corner in case InputConnection does not
                 // support monitoring CursorAnchorInfo
                 candidatesView?.updateCursorAnchor(contentSize)
+            }
+        }
+        // 全屏拍照识字「上屏」：Activity 已经 finish，键盘回来时把挂起的文字提交出去。
+        OcrCaptureBridge.takePending()?.let { text ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post { commitText(text) }
+        }
+        // 全屏拍照识字「识别完回键盘出卡片」：Activity 识别成功后已 finish，
+        // 键盘回来时把挂起的识别文字显示成 v146 那种可编辑深灰确认卡片。
+        // post 到下一帧，确保 inputView.startInput 与窗口挂载都已完成。
+        OcrCaptureBridge.takePendingCard()?.let { text ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                inputView?.showOcrCard(text)
+                    ?: Timber.w("ocr: showOcrCard skipped, inputView null")
             }
         }
     }

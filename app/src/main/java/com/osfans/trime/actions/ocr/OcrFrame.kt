@@ -26,6 +26,7 @@ object OcrFrame {
             val cy = height / 2f
             return RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
         }
+        // v153 起彻底回退到 v148 的小框裁切：整图识别在输入法受限进程里要么 OOM、要么小字认不出。
         val fw = (width * (OcrPrefs.frameWidth / 100f)).coerceIn(1f, width)
         val fh = (height * (OcrPrefs.frameHeight / 100f)).coerceIn(1f, height)
         val left = (width - fw) / 2f

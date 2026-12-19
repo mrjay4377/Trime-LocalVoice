@@ -38,8 +38,9 @@ object PunctuationModels {
         "https://cnb.cool/renwei.co/BambooIME/-/releases/download/sherpa-models-2026-11/"
     private const val USER_AGENT = "TrimeLocalVoice/1.0"
 
-    /** 模型目录：应用私有 filesDir/punct/。 */
-    fun dir(context: Context): File = File(context.filesDir, "punct")
+    /** 模型目录：跟随语音「模型存放用户目录」策略，优先使用者资料夹 / punct。 */
+    fun dir(context: Context): File =
+        ModelStorageRoots.resolve(context, "punct") { File(context.filesDir, "punct") }
 
     fun modelFile(context: Context): File = File(dir(context), MODEL_NAME)
 

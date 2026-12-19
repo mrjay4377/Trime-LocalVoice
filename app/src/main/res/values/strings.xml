@@ -261,6 +261,8 @@
 
     <!-- 本地离线语音识别设置 -->
     <string name="local_asr_settings">本地语音识别</string>
+    <string name="offline_translation_settings">离线翻译</string>
+    <string name="offline_tts_settings">离线朗读</string>
     <string name="handwriting_settings">手写输入</string>
     <string name="ocr_settings">拍照识字</string>
     <string name="translate_selected_text">翻译选中文本</string>
@@ -332,6 +334,8 @@
     <string name="floating_keyboard_off">已退出悬浮键盘</string>
     <string name="floating_keyboard_handle">缩放键盘尺寸</string>
     <string name="floating_keyboard_drag_handle">按住拖动悬浮键盘</string>
+    <string name="toolbar_translate_toggle">翻译选中文本</string>
+    <string name="toolbar_tts_toggle">朗读选中文本</string>
     <string name="floating_keyboard_reset">已还原悬浮键盘位置与尺寸</string>
     <string name="floating_keyboard_alpha">悬浮键盘透明度</string>
     <string name="keyboard_style">键盘样式</string>

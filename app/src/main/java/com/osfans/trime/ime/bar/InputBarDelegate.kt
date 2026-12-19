@@ -42,6 +42,7 @@ import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
 import com.osfans.trime.ime.keyboard.KeyBehavior
 import com.osfans.trime.ime.keyboard.KeyboardWindow
 import com.osfans.trime.ime.switches.SwitchOptionWindow
+import com.osfans.trime.ime.voice.LocalVoiceSettings
 import com.osfans.trime.ime.window.BoardWindow
 import com.osfans.trime.ime.window.BoardWindowManager
 import com.osfans.trime.ui.main.ClipEditActivity
@@ -143,16 +144,24 @@ class InputBarDelegate(override val di: DI) :
     fun setFloatingHandleInverseScale(scale: Float) = alwaysUi.setFloatingHandleInverseScale(scale)
 
     private val alwaysUi: AlwaysUi by lazy {
-        AlwaysUi(context, scope) { action ->
-            // A touch that started on the toolbar can finish after candidates replace it.
-            // ViewAnimator keeps that touch target even when its child becomes GONE.
-            if (barStateMachine.currentState != QuickBarStateMachine.State.Always) return@AlwaysUi
-            if (action.isNotEmpty()) {
-                commonKeyboardActionListener.listener.onAction(theme.resolveAction(action))
-            } else {
-                windowManager.attachWindow(SwitchOptionWindow(di))
-            }
-        }.apply {
+        AlwaysUi(
+            context,
+            scope,
+            onButtonClick = { action ->
+                // A touch that started on the toolbar can finish after candidates replace it.
+                // ViewAnimator keeps that touch target even when its child becomes GONE.
+                if (barStateMachine.currentState == QuickBarStateMachine.State.Always) {
+                    if (action.isNotEmpty()) {
+                        commonKeyboardActionListener.listener.onAction(theme.resolveAction(action))
+                    } else {
+                        windowManager.attachWindow(SwitchOptionWindow(di))
+                    }
+                }
+            },
+            onAppAction = { action ->
+                performAppAction(action)
+            },
+        ).apply {
             hideKeyboardButton.apply {
                 setOnClickListener { service.requestHideSelf(0) }
                 onSwipe = swipeDownHideKeyboardCallback
@@ -331,6 +340,7 @@ class InputBarDelegate(override val di: DI) :
             evalAlwaysUiState()
             ClipboardHelper.addOnUpdateListener(onClipboardUpdateListener)
             syncToolbarOptionStates()
+            refreshAppActionVisibility()
             addOnAttachStateChangeListener(
                 object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) = Unit
@@ -410,6 +420,8 @@ class InputBarDelegate(override val di: DI) :
 
     override fun onStartInput(info: EditorInfo) {
         evalAlwaysUiState()
+        // 设置页可能改过「翻译 / 朗读」开关，进一次输入就同步一次工具栏键的显隐。
+        refreshAppActionVisibility()
     }
 
     override fun onWindowAttached(window: BoardWindow) {
@@ -507,6 +519,32 @@ class InputBarDelegate(override val di: DI) :
                 }
             }
         }
+    }
+
+    /**
+     * 工具栏上的应用级动作键（翻译 / 朗读）：点击直接执行动作。
+     * 与「更多」菜单里的「翻译选中文本 / 朗读选中文本」共用同一套逻辑：
+     * 读编辑器当前选区，朗读不改原文、翻译替换原文；无选区 / 未就绪时各自给出提示。
+     * 键的显隐由 [refreshAppActionVisibility] 按设置页对应开关控制。
+     */
+    private fun performAppAction(action: AlwaysUi.AppAction) {
+        when (action) {
+            AlwaysUi.AppAction.Translate -> commonKeyboardActionListener.translateSelectedText()
+            AlwaysUi.AppAction.Tts -> commonKeyboardActionListener.speakSelectedText()
+        }
+    }
+
+    /**
+     * 按设置页对应开关决定「翻译 / 朗读」动作键是否显示：
+     * 朗读总开关（[LocalVoiceSettings.isTtsEnabled]）、
+     * 选中文本翻译总开关（[LocalVoiceSettings.isTextTranslateEnabled]）。
+     * 开关关闭时键隐藏；键盘每次进入（[onStartInput]）都会重新同步，设置页改动即时生效。
+     */
+    private fun refreshAppActionVisibility() {
+        alwaysUi.setAppActionVisible(
+            translateVisible = LocalVoiceSettings.isTextTranslateEnabled(context),
+            ttsVisible = LocalVoiceSettings.isTtsEnabled(context),
+        )
     }
 
     override fun onRimeOptionUpdated(value: RimeMessage.OptionMessage.Data) {

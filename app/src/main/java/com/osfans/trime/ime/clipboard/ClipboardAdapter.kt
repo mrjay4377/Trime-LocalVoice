@@ -95,6 +95,9 @@ abstract class ClipboardAdapter(
                 menu.item(R.string.translate_clipboard, R.drawable.ic_baseline_content_copy_24, iconTint) {
                     onTranslate(bean)
                 }
+                menu.item(R.string.speak_candidate, R.drawable.ic_baseline_volume_up_24, iconTint) {
+                    onSpeak(bean)
+                }
                 menu.item(R.string.word_segment, R.drawable.ic_baseline_view_comfy_24, iconTint) {
                     onSegment(bean)
                 }
@@ -141,6 +144,9 @@ abstract class ClipboardAdapter(
     abstract fun onShare(bean: DatabaseBean)
 
     open fun onTranslate(bean: DatabaseBean) {}
+
+    /** 长按菜单「朗读」：交给 TtsController 走内置 / 系统 TTS。 */
+    open fun onSpeak(bean: DatabaseBean) {}
 
     abstract fun onSegment(bean: DatabaseBean)
 
