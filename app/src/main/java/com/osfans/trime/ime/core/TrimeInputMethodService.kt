@@ -228,13 +228,19 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
             it.registerOnChangeListener(recreateInputViewListener)
         }
         prefs.candidates.registerOnChangeListener(recreateCandidatesViewListener)
-        // ensure theme and color managers are initialized after rime is ready
-        lifecycleScope.launch {
-            rime.runOnReady {
-                ThemeManager.init(resources.configuration)
-                ThemeManager.addOnChangedListener(onThemeChangeListener)
-                ColorManager.addOnChangedListener(onColorChangeListener)
-                ThemeManager.prefs.navbarBackground.registerOnChangeListener(onNavbarBackgroundChange)
+        // 主题与配色不再等 rime ready：ThemeLoader 优先从 YAML 源文件加载（不依赖引擎），
+        // 这样首次 onCreateInputView 就能拿到 scope，切换输入法回来时键盘不必等 native
+        // 部署完成。仅当源文件损坏、回退到 librime 部署产物失败时才推迟到 ready 重试。
+        val themeReady = runCatching { ThemeManager.init(resources.configuration) }.isSuccess
+        ThemeManager.addOnChangedListener(onThemeChangeListener)
+        ColorManager.addOnChangedListener(onColorChangeListener)
+        ThemeManager.prefs.navbarBackground.registerOnChangeListener(onNavbarBackgroundChange)
+        if (!themeReady) {
+            lifecycleScope.launch {
+                rime.runOnReady {
+                    runCatching { ThemeManager.init(resources.configuration) }
+                        .onFailure { Timber.e(it, "theme init failed even after rime ready") }
+                }
             }
         }
         InputFeedbackManager.init(this)
@@ -611,7 +617,6 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     fun superEvaluateInputViewShown() = super.onEvaluateInputViewShown()
 
     override fun onCreateInputView(): View? {
-        Timber.d("onCreateInputView")
         val scope = themeScope
         if (scope == null) {
             Timber.w("ThemeScope is not ready yet; deferring input view creation")
@@ -646,10 +651,11 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         restarting: Boolean,
     ) {
         composingText = ""
-        Timber.d("onStartInput: restarting=$restarting")
         // 输入框获得焦点时就开始预热，比键盘真正弹出早几百毫秒到几秒；
         // 600MB 级流式模型首次建会话较慢，这段提前量决定「按住就能出字」。
-        VoiceLifecycle.onKeyboardShown(this)
+        // post 到消息队列尾部：让 onCreateInputView / 键盘首帧绘制先完成，
+        // 再启动 TTS / 翻译 / ASR 的模型 IO，避免换键盘时和视图构建抢资源。
+        decorView.post { VoiceLifecycle.onKeyboardShown(this) }
         val isNullType = attribute.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL
         postRimeJob {
             if (restarting) {
@@ -679,8 +685,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         attribute: EditorInfo,
         restarting: Boolean,
     ) {
-        Timber.d("onStartInputView: restarting=$restarting")
-        VoiceLifecycle.onKeyboardShown(this)
+        // 预热统一在 onStartInput 里做（更早、已延后到首帧后），这里不再重复触发。
         InputFeedbackManager.startInput()
         postRimeJob {
             updateRimeOption(this)

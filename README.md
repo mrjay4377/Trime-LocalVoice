@@ -37,7 +37,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 | 项目 | 说明 |
 | --- | --- |
 | 上游开源代码 | [Trime](https://github.com/osfans/trime)、[Rime / librime](https://github.com/rime)、librime-lua、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 等，均遵循各自开源许可证 |
-| 本分支改动 | 本地语音 / 翻译引擎接入与模型管理、拍照识字 OCR 与结果排版、悬浮键盘、单手模式、工具栏模式图标、编码栏跟随、简繁跟随、空闲卸载等，**全程由 AI 辅助编写** |
+| 本分支改动 | 本地语音 / 翻译引擎接入与模型管理、拍照识字 OCR 与结果排版、悬浮键盘、单手模式、工具栏模式图标、编码栏跟随、简繁跟随、空闲卸载、键盘切换流畅度优化（Rime 引擎延迟回收 / 主题解耦 / 预热去重）等，**全程由 AI 辅助编写** |
 | 开发流程 | 需求 → 代码 → `assembleRelease` 编译 → zipalign / debug 重签 → 出包 → 提交同步，全流程在 AI 对话中完成并逐步验证 |
 | 许可证 | GPL-3.0-or-later；源码公开，欢迎审阅、复现与二次开发 |
 

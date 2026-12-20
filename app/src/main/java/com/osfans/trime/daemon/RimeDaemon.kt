@@ -22,6 +22,8 @@ import com.osfans.trime.util.readText
 import com.osfans.trime.util.subprocess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -53,6 +55,21 @@ object RimeDaemon {
     private val sessions = mutableMapOf<String, RimeSession>()
 
     private val lock = ReentrantLock()
+
+    /**
+     * 切换输入法（换键盘）时系统会销毁并立刻重建 IME service。若最后一个 session
+     * 销毁就立即 finalize native 引擎，切回来又要 startupRime 重新部署/编译方案，
+     * 这是「换键盘才慢」的主因。这里延迟一段时间再 finalize：窗口内切回来只需
+     * 新建一个会话，热引擎直接复用，省掉几百毫秒级的重部署。
+     */
+    private var finalizeJob: Job? = null
+    private const val FINALIZE_DELAY_MS = 25_000L
+
+    /** 取消挂起的延迟 finalize（新会话到来、部署重启或显式停止时调用）。必须在 [lock] 内。 */
+    private fun cancelPendingFinalize() {
+        finalizeJob?.cancel()
+        finalizeJob = null
+    }
 
     private fun establish(name: String) = object : RimeSession {
         private inline fun <T> ensureEstablished(block: () -> T) = if (name in sessions) {
@@ -87,6 +104,8 @@ object RimeDaemon {
         if (name in sessions) {
             return@withLock sessions.getValue(name)
         }
+        // 切回来的会话命中了延迟窗口：取消待执行 finalize，热引擎直接复用。
+        cancelPendingFinalize()
         if (realRime.lifecycle.currentState == RimeLifecycle.State.STOPPED) {
             Timber.d("RimeDaemon start rime")
             realRime.startup()
@@ -102,8 +121,19 @@ object RimeDaemon {
         }
         sessions -= name
         if (sessions.isEmpty()) {
-            Timber.d("RimeDaemon stop rime")
-            realRime.finalize()
+            // 延迟 finalize，给「切换输入法后立即切回」留出命中窗口。
+            cancelPendingFinalize()
+            finalizeJob = TrimeApplication.getInstance().coroutineScope.launch {
+                delay(FINALIZE_DELAY_MS)
+                lock.withLock {
+                    // 只有窗口内没有任何会话回来，才真正释放 native 引擎。
+                    if (sessions.isEmpty()) {
+                        Timber.d("RimeDaemon stop rime (delayed)")
+                        realRime.finalize()
+                    }
+                    finalizeJob = null
+                }
+            }
         }
     }
 
@@ -139,6 +169,8 @@ object RimeDaemon {
      * Restart Rime instance to deploy while keep the session
      */
     fun restartRime(fullCheck: Boolean = false) = lock.withLock {
+        // 显式重新部署：取消待执行 finalize，否则它可能在重启后把新引擎又关掉。
+        cancelPendingFinalize()
         val id = restartId++
         if (!fullCheck) {
             sendNotification(id) {
@@ -159,7 +191,8 @@ object RimeDaemon {
         }
     }
 
-    fun stopRime() {
+    fun stopRime() = lock.withLock {
+        cancelPendingFinalize()
         realRime.finalize()
     }
 

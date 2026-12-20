@@ -20,12 +20,20 @@ object VoiceLifecycle {
     @Volatile
     private var preloadJob: Job? = null
 
+    /** 同一次键盘显示期只派发一次预热：系统可能连续回调多次 onStartInput，避免 TTS/翻译重复派发。 */
+    @Volatile
+    private var prewarmForShownDispatched = false
+
     private fun followKeyboard(context: Context): Boolean =
         LocalVoiceSettings.keepAliveMinutes(context, LocalVoiceSettings.vendor(context)) ==
             LocalVoiceSettings.MODE_FOLLOW_KEYBOARD
 
     /** 键盘弹出：取消待卸载任务，后台把当前模型先加载好，首次按语音键不用等。 */
     fun onKeyboardShown(context: Context) {
+        // 一次显示期只派发一轮：系统切换输入法时可能连续回调 onStartInput 多次，
+        // TTS/翻译预热无需重复派发（模型就绪有自身的幂等保护）。
+        if (prewarmForShownDispatched) return
+        prewarmForShownDispatched = true
         val ctx = context.applicationContext
         // 朗读独立于语音开关：总开关开着且模型就绪就后台预热，首次朗读零延迟。
         if (LocalVoiceSettings.isTtsEnabled(ctx)) OfflineTtsEngine.prewarm(ctx)
@@ -129,6 +137,8 @@ object VoiceLifecycle {
     /** 键盘隐藏：延迟卸载；期间再次唤起键盘会取消这次卸载。 */
     fun onKeyboardHidden(context: Context) {
         val ctx = context.applicationContext
+        // 新一轮显示期允许再派发一次预热。
+        prewarmForShownDispatched = false
         // 翻译独立于语音的跟随键盘档：单独判定并安排延迟卸载。
         OfflineTranslator.onKeyboardHidden(ctx)
         if (!followKeyboard(ctx)) return
@@ -141,6 +151,7 @@ object VoiceLifecycle {
 
     /** 输入法服务销毁：立即释放 ASR 与翻译模型，不留常驻内存。 */
     fun onDestroy() {
+        prewarmForShownDispatched = false
         preloadJob?.cancel()
         preloadJob = null
         SherpaOfflineManager.getInstance().unload()
