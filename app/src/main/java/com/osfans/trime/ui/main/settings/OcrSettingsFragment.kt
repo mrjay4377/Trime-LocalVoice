@@ -357,6 +357,19 @@ class OcrSettingsFragment : PaddingPreferenceFragment() {
                     }
                 },
             )
+            // 与语音页一致：独立的「手动下载（复制地址）」入口，点开直接列出全部下载地址。
+            addPreference(
+                Preference(ctx).apply {
+                    key = KEY_MANUAL_URL
+                    title = "手动下载（复制地址）"
+                    summary = "列出主模型 / 字典 / 方向模型的下载地址，点一项复制链接"
+                    isIconSpaceReserved = false
+                    setOnPreferenceClickListener {
+                        showManualDownload(ctx)
+                        true
+                    }
+                },
+            )
             addPreference(
                 Preference(ctx).apply {
                     key = KEY_IMPORT_ZIP
@@ -612,11 +625,14 @@ class OcrSettingsFragment : PaddingPreferenceFragment() {
             toast(ctx, "没有可下载的识别模型")
             return
         }
+        // 说明文字放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
+        val labels = mutableListOf("点某一项即复制该地址；下载好后用「从本地导入 ZIP」装回。")
+        rows.forEach { labels += "${it.first}\n${it.second}" }
         AlertDialog.Builder(ctx)
             .setTitle("手动下载识别模型")
-            .setMessage("点某一项即复制该地址；下载好后用「从本地导入 ZIP」装回。")
-            .setItems(rows.map { "${it.first}\n${it.second}" }.toTypedArray()) { _, which ->
-                copyUrl(ctx, rows[which].second)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) return@setItems
+                copyUrl(ctx, rows[which - 1].second)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -782,6 +798,7 @@ class OcrSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_CARD_OPACITY = "ocr_card_opacity"
         const val KEY_KEEP_ALIVE = "ocr_keep_alive"
         const val KEY_MODEL = "ocr_model"
+        const val KEY_MANUAL_URL = "ocr_manual_url"
         const val KEY_IMPORT_ZIP = "ocr_import_zip"
         const val KEY_MODEL_DIR = "ocr_model_dir"
         const val KEY_DELETE_MODEL = "ocr_delete_model"

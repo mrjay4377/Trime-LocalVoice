@@ -40,6 +40,16 @@ class MainFragment : PaddingPreferenceFragment() {
         }
     }
 
+    private fun PreferenceGroup.addDestinationPreference(
+        title: String,
+        @DrawableRes icon: Int,
+        route: NavigationRoute,
+    ) {
+        addPreference(title, icon = icon) {
+            findNavController().navigateWithAnim(route)
+        }
+    }
+
     override fun onCreatePreferences(
         savedInstanceState: Bundle?,
         rootKey: String?,
@@ -111,6 +121,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     R.string.ocr_settings,
                     R.drawable.ic_baseline_photo_camera_24,
                     NavigationRoute.Ocr,
+                )
+                addDestinationPreference(
+                    "离线模型与自检",
+                    R.drawable.ic_baseline_snippet_folder_24,
+                    NavigationRoute.ModelHub,
                 )
                 addDestinationPreference(
                     R.string.advanced,

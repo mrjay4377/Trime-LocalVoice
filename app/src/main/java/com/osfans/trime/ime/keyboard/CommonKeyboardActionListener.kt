@@ -51,7 +51,9 @@ import com.osfans.trime.util.buildIntentFromArgument
 import com.osfans.trime.util.customFormatDateTime
 import com.osfans.trime.util.isAsciiPrintable
 import com.osfans.trime.util.toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.kodein.di.DI
 import org.kodein.di.DIAware
 import org.kodein.di.instance
@@ -722,12 +724,11 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
         service.lifecycleScope.launch {
             // 分步诊断：先查语言包是否真的就绪（en→zh-Hans 等），把结果直接显示出来，
             // 避免只弹「翻译未就绪」让用户不知道是没下载、没选中还是引擎出错。
-            val missing = mutableListOf<String>()
-            for (pair in chain.pairs) {
-                if (OfflineTranslator.installed(service, pair) == null) {
-                    missing += "${pair.source}→${pair.target}"
+            val missing =
+                withContext(Dispatchers.IO) {
+                    chain.pairs.filterNot { OfflineTranslator.ready(service, it) }
+                        .map(OfflineTranslator::pairLabel)
                 }
-            }
             if (selected.isEmpty()) {
                 showTranslateDiagnostic(
                     "取不到选中文本",
@@ -742,9 +743,10 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
             if (missing.isNotEmpty()) {
                 showTranslateDiagnostic(
                     "离线语言包未就绪",
-                    "方向：${chain.label}\n缺少：${missing.joinToString("、")}\n\n" +
-                        "请到 设置 → 本地语音识别 → 离线翻译语言包 →「下载/检查」。\n" +
-                        "每套约 50MB，首次需联网且下载较慢，请等提示「就绪」后再翻译。",
+                    "方向：${chain.label}${if (chain.pairs.size > 1) " · 需装齐 ${chain.pairs.size} 套包" else ""}\n" +
+                        "缺少：${missing.joinToString("、")}\n\n" +
+                        "请到 设置 → 离线翻译 →「下载并安装语言包」或「从本地导入模型（ZIP）」。\n" +
+                        "每套约 30–50MB，首次需联网且下载较慢，请等提示「就绪」后再翻译。",
                 )
                 return@launch
             }
@@ -809,18 +811,18 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
         val direction = LocalVoiceSettings.textTranslateDirection(service)
         val chain = OfflineTranslator.chain(direction, OfflineTranslator.isChinese(source))
         service.lifecycleScope.launch {
-            val missing = mutableListOf<String>()
-            for (pair in chain.pairs) {
-                if (OfflineTranslator.installed(service, pair) == null) {
-                    missing += "${pair.source}→${pair.target}"
+            val missing =
+                withContext(Dispatchers.IO) {
+                    chain.pairs.filterNot { OfflineTranslator.ready(service, it) }
+                        .map(OfflineTranslator::pairLabel)
                 }
-            }
             if (missing.isNotEmpty()) {
                 showTranslateDiagnostic(
                     "离线语言包未就绪",
-                    "方向：${chain.label}\n缺少：${missing.joinToString("、")}\n\n" +
-                        "请到 设置 → 本地语音识别 → 离线翻译语言包 →「下载/检查」。\n" +
-                        "每套约 50MB，首次需联网且下载较慢，请等提示「就绪」后再翻译。",
+                    "方向：${chain.label}${if (chain.pairs.size > 1) " · 需装齐 ${chain.pairs.size} 套包" else ""}\n" +
+                        "缺少：${missing.joinToString("、")}\n\n" +
+                        "请到 设置 → 离线翻译 →「下载并安装语言包」或「从本地导入模型（ZIP）」。\n" +
+                        "每套约 30–50MB，首次需联网且下载较慢，请等提示「就绪」后再翻译。",
                 )
                 return@launch
             }

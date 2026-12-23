@@ -101,6 +101,17 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     private var installJob: Job? = null
     private var progressDialog: AlertDialog? = null
 
+    /**
+     * 设置页快照：目录扫描 / 模型统计 / 标点模型校验都是磁盘 IO，打开页面和每次拨开关
+     * 都同步做会明显卡顿。这里只在进入页面、安装/删除完成、从后台返回时后台刷新一次，
+     * refresh() 只读内存快照，保证开关点击是即时的。
+     */
+    private var snapshotJob: Job? = null
+    private var installedSnapshot: List<InstalledModel> = emptyList()
+    private var packagesSnapshot: List<LocalVoicePackage> = emptyList()
+    private var punctReadySnapshot = false
+    private var userDirSummarySnapshot = ""
+
     /** 选择本地 ZIP 模型包；SAF Uri 由 ModelInstaller 流式读取，不需要存储权限。 */
     private val openZipLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -121,7 +132,10 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     private val allFilesLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             // 返回后刷新：若已授权且选了资料夹，用户目录即生效
-            context?.let(::refresh)
+            context?.let { ctx ->
+                refresh(ctx)
+                refreshSnapshot(ctx)
+            }
         }
 
     override fun onCreatePreferences(
@@ -129,8 +143,8 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         rootKey: String?,
     ) {
         val ctx = requireContext()
-        // 每次打开设置页都刷新 voice/installed.txt，方便在文件管理器里核对模型到底装在哪。
-        ModelInstaller.writeInstalledIndex(ctx)
+        // 模型目录扫描 / installed.txt / 标点模型校验全部放到后台快照，首屏只画已保存的偏好。
+        refreshSnapshot(ctx)
 
         preferenceScreen = preferenceManager.createPreferenceScreen(ctx).apply {
             // 参照咩版「识别服务与模型」页：先「语音输入」开关组，再「识别服务与模型」，最后识别选项。
@@ -313,6 +327,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                             }
                         }
                         refresh(ctx)
+                        refreshSnapshot(ctx)
                         true
                     }
                 },
@@ -726,7 +741,10 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
 
     override fun onResume() {
         super.onResume()
-        context?.let(::refresh)
+        context?.let { ctx ->
+            refresh(ctx)
+            refreshSnapshot(ctx)
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -934,20 +952,25 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
 
     /** 本地语音包的操作：设为当前 / 指定引擎类型 / 复制路径 / 删除。 */
     private fun showLocalPackageActions(ctx: Context, pkg: LocalVoicePackage) {
-        val actions = arrayOf("设为当前引擎", "更换识别引擎类型", "复制目录路径", "删除此模型")
         val engine = VoiceModels.family(pkg.familyId)?.label?.substringBefore("（") ?: pkg.familyId
+        // 说明放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
+        val actions = arrayOf(
+            "目录：${displayPath(ctx, pkg.dir.absolutePath)}\n" +
+                "占用：${formatMiB(pkg.sizeBytes)}\n" +
+                "识别引擎：$engine（本行不可点）",
+            "设为当前引擎",
+            "更换识别引擎类型",
+            "复制目录路径",
+            "删除此模型",
+        )
         AlertDialog.Builder(ctx)
             .setTitle(pkg.label)
-            .setMessage(
-                "目录：${displayPath(ctx, pkg.dir.absolutePath)}\n" +
-                    "占用：${formatMiB(pkg.sizeBytes)}\n" +
-                    "识别引擎：$engine",
-            ).setItems(actions) { _, which ->
+            .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> onEngineSelected(ctx, localValue(pkg))
-                    1 -> showFamilyPickerForPackage(ctx, pkg)
-                    2 -> copyPath(ctx, pkg.dir.absolutePath)
-                    else -> confirmDelete(
+                    1 -> onEngineSelected(ctx, localValue(pkg))
+                    2 -> showFamilyPickerForPackage(ctx, pkg)
+                    3 -> copyPath(ctx, pkg.dir.absolutePath)
+                    4 -> confirmDelete(
                         ctx,
                         listOf(
                             InstalledModel(
@@ -1114,23 +1137,24 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
 
     private fun showInstalledActions(ctx: Context, variant: ModelVariant) {
         val path = ModelInstaller.installedDir(ctx, variant).absolutePath
+        // 说明放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
         val actions = arrayOf(
+            getString(R.string.local_asr_model_dir, displayPath(ctx, path)) + "（本行不可点）",
             getString(R.string.local_asr_model_set_current),
             getString(R.string.local_asr_copy_path),
             getString(R.string.local_asr_model_delete),
         )
         AlertDialog.Builder(ctx)
             .setTitle(getString(R.string.local_asr_model_actions, variant.displayName))
-            .setMessage(getString(R.string.local_asr_model_dir, displayPath(ctx, path)))
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> {
+                    1 -> {
                         LocalVoiceSettings.setVendor(ctx, variant.familyId)
                         LocalVoiceSettings.setSelectedVariant(ctx, variant.familyId, variant.key)
                         refresh(ctx)
                     }
-                    1 -> copyPath(ctx, path)
-                    else -> confirmDeleteVariant(ctx, variant)
+                    2 -> copyPath(ctx, path)
+                    3 -> confirmDeleteVariant(ctx, variant)
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1238,7 +1262,10 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 toast(ctx, "删除失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
                 runCatching { dialog.dismiss() }
-                if (isAdded) context?.let(::refresh)
+                if (isAdded) context?.let { ctx ->
+                    refresh(ctx)
+                    refreshSnapshot(ctx)
+                }
             }
         }
     }
@@ -1406,6 +1433,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     withContext(Dispatchers.Main) {
                         toast(ctx, if (ok) "标点模型已删除" else "删除失败")
                         refresh(ctx)
+                        refreshSnapshot(ctx)
                     }
                 }
             }
@@ -1513,6 +1541,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                     if (progressDialog === dialog) progressDialog = null
                     if (isAdded) {
                         refresh(ctx)
+                        refreshSnapshot(ctx)
                         onFinished()
                     }
                 }
@@ -1762,6 +1791,44 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         }.onFailure { toast(ctx, url) }
     }
 
+    /**
+     * 后台刷新一次磁盘快照，完成后回主线程重绘；与开关点击完全解耦。
+     * 注意：本方法可能在 onCreatePreferences() 阶段被调用，那时 Fragment 的 view 尚未创建，
+     * 用 viewLifecycleOwner 会抛 "Can't access the Fragment View's LifecycleOwner"。
+     * 因此这里必须用 Fragment 自身 lifecycleScope（onCreate 起即存在）。
+     */
+    private fun refreshSnapshot(ctx: Context) {
+        snapshotJob?.cancel()
+        val app = ctx.applicationContext
+        snapshotJob = lifecycleScope.launch(Dispatchers.IO) {
+            val models = runCatching { ModelInstaller.installedModels(app) }.getOrDefault(emptyList())
+            val packages = runCatching { ModelInstaller.localPackages(app) }.getOrDefault(emptyList())
+            val punctReady = runCatching { PunctuationModels.isReady(app) }.getOrDefault(false)
+            val userDirSummary = runCatching { buildUserDirSummary(app) }.getOrDefault("")
+            runCatching { ModelInstaller.writeInstalledIndex(app) }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                installedSnapshot = models
+                packagesSnapshot = packages
+                punctReadySnapshot = punctReady
+                userDirSummarySnapshot = userDirSummary
+                refresh(ctx)
+            }
+        }
+    }
+
+    /** 模型存放位置摘要只依赖偏好 + 权限判定，放后台快照里算，避免拨开关时读文件。 */
+    private fun buildUserDirSummary(ctx: Context): String = when {
+        !LocalVoiceSettings.useUserDataDir(ctx) ->
+            "当前：应用私有目录（Android/data/…/files/rime/voice）"
+        !VoiceModels.hasAllFilesAccess() ->
+            "需先在系统设置授予「所有文件访问权限」后，模型才会放进使用者资料夹"
+        UserDataManager.externalRimeDirAsFile() == null ->
+            "需先在「数据位置」选择使用者资料夹"
+        else ->
+            "当前：使用者资料夹（${displayPath(ctx, VoiceModels.primaryRoot(ctx).absolutePath)}）"
+    }
+
     private fun refresh(ctx: Context) {
         // 后台协程（翻译包下载/删除等）也可能在 Fragment 已 detach 后回调到这里，
         // 此时 this.getString() 会抛 "not attached to a context"。未附加时直接跳过整页刷新。
@@ -1775,7 +1842,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         }
 
         val family = LocalVoiceSettings.vendor(ctx)
-        vendorPreference?.summary = buildEngineSummary(ctx, family)
+        vendorPreference?.summary = buildEngineSummaryFrom(ctx, family, packagesSnapshot)
         hotwordsCustomPreference?.summary = hotwordsSummary(ctx)
         correctionsPreference?.summary = correctionsSummary(ctx)
 
@@ -1826,7 +1893,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         powerSavePreference?.isChecked = LocalVoiceSettings.isPowerSave(ctx)
         // 神经自动标点：摘要随模型就绪状态变化；未就绪时开关仍是可点的，
         // 但切换回调会拒绝开启并提示先下载，避免开了却没效果。
-        val punctReady = PunctuationModels.isReady(ctx)
+        val punctReady = punctReadySnapshot
         neuralPunctuationPreference?.apply {
             isChecked = LocalVoiceSettings.isNeuralPunctuationEnabled(ctx)
             summary = if (punctReady) {
@@ -1880,19 +1947,10 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
         // 模型存放位置：综合「开关 + 所有文件权限 + 已选资料夹」展示当前真实落点。
         userDirPreference?.apply {
             isChecked = LocalVoiceSettings.useUserDataDir(ctx)
-            summary = when {
-                !LocalVoiceSettings.useUserDataDir(ctx) ->
-                    "当前：应用私有目录（Android/data/…/files/rime/voice）"
-                !VoiceModels.hasAllFilesAccess() ->
-                    "需先在系统设置授予「所有文件访问权限」后，模型才会放进使用者资料夹"
-                UserDataManager.externalRimeDirAsFile() == null ->
-                    "需先在「数据位置」选择使用者资料夹"
-                else ->
-                    "当前：使用者资料夹（${displayPath(ctx, VoiceModels.primaryRoot(ctx).absolutePath)}）"
-            }
+            summary = userDirSummarySnapshot
         }
 
-        val present = ModelInstaller.installedModels(ctx)
+        val present = installedSnapshot
         modelsPreference?.apply {
             title = "下载并安装模型"
             summary = if (present.isEmpty()) {
@@ -1913,18 +1971,24 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
     }
 
     /** 只显示已检测到的模型名称；没有可用模型时显示「当前：空」。 */
-    private fun buildEngineSummary(ctx: Context, family: String): String {
+    private fun buildEngineSummary(ctx: Context, family: String): String =
+        buildEngineSummaryFrom(ctx, family, localPackages(ctx))
+
+    /** 使用后台快照里的包列表，避免刷新摘要时再次扫描目录。 */
+    private fun buildEngineSummaryFrom(ctx: Context, family: String, packages: List<LocalVoicePackage>): String {
         val pinned = LocalVoiceSettings.selectedModelDir(ctx)
         if (pinned.isNotBlank()) {
-            val pkg = localPackages(ctx).firstOrNull { it.dir.absolutePath == pinned }
+            val pkg = packages.firstOrNull { it.dir.absolutePath == pinned }
             val engine = VoiceModels.family(family)?.label?.substringBefore("（") ?: family
             return "当前：$engine · ${pkg?.dir?.name ?: File(pinned).name}"
         }
         val key = LocalVoiceSettings.selectedVariant(ctx, family)
         val variant = ModelCatalog.VARIANTS.firstOrNull { it.familyId == family && it.key == key }
-        val localSelected = localPackages(ctx).firstOrNull { it.familyId == family && it.key == key }
+        val localSelected = packages.firstOrNull { it.familyId == family && it.key == key }
         val name = when {
-            variant != null && ModelInstaller.isInstalled(ctx, variant) -> variant.displayName
+            variant != null && installedSnapshot.any {
+                it.dir.absolutePath == ModelInstaller.installedDir(ctx, variant).absolutePath
+            } -> variant.displayName
             key.isNotBlank() && localSelected != null -> localSelected.label
             else -> ""
         }

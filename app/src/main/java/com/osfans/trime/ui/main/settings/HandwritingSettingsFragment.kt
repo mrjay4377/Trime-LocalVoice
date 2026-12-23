@@ -9,6 +9,8 @@
  */
 package com.osfans.trime.ui.main.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -45,6 +47,23 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
     private val allFilesLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             context?.let(::refresh)
+        }
+
+    /** 与语音/翻译一致：本地 ZIP 导入，无需存储权限。 */
+    private val zipLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val ctx = context ?: return@registerForActivityResult
+            lifecycleScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    HandwritingStorageBridge.sync(ctx.applicationContext)
+                    HandwritingModels.importFromZip(ctx.applicationContext, uri)
+                }
+                toast(
+                    if (ok) "手写模型已从 ZIP 导入" else "导入失败：ZIP 内需含 ochwpro.onnx 与 char_index.json",
+                )
+                refresh(ctx)
+            }
         }
 
     private fun hasAllFilesAccess(): Boolean =
@@ -156,13 +175,57 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
                 isIconSpaceReserved = false
                 modelPreference = this
                 setOnPreferenceClickListener {
-                    if (!downloading) {
-                        if (HandwritingModels.isReady(ctx)) {
-                            toast("手写模型已就绪")
-                        } else {
-                            downloadModel()
-                        }
+                    if (downloading) return@setOnPreferenceClickListener true
+                    if (HandwritingModels.isReady(ctx)) {
+                        toast("手写模型已就绪")
+                    } else {
+                        // 说明放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
+                        AlertDialog.Builder(ctx)
+                            .setTitle("安装手写模型")
+                            .setItems(
+                                arrayOf(
+                                    "约 2.2 MB · 与语音一样支持 CNB 国内直连 + GitHub 双源下载，也可导入本地整包 ZIP。（本行不可点）",
+                                    "下载并安装模型包（ZIP）",
+                                    "从本地导入 ZIP",
+                                    "从内置资产安装（离线）",
+                                ),
+                            ) { _, which ->
+                                when (which) {
+                                    1 -> downloadModel(usePack = true)
+                                    2 -> zipLauncher.launch(arrayOf("*/*"))
+                                    3 -> downloadModel(usePack = false)
+                                }
+                            }
+                            .setNeutralButton("复制下载链接") { _, _ -> showPackLinks(ctx) }
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show()
                     }
+                    true
+                }
+            },
+        )
+
+        screen.addPreference(
+            Preference(ctx).apply {
+                key = "hw_manual_url"
+                title = "手动下载（复制地址）"
+                summary = "列出手写整包 ZIP 的 CNB 国内直连与 GitHub 地址，点一项复制"
+                isIconSpaceReserved = false
+                setOnPreferenceClickListener {
+                    showPackLinks(ctx)
+                    true
+                }
+            },
+        )
+
+        screen.addPreference(
+            Preference(ctx).apply {
+                key = "hw_import_zip"
+                title = "从本地导入模型（ZIP）"
+                summary = "选择已下载的手写模型整包 ZIP，自动校验并安装"
+                isIconSpaceReserved = false
+                setOnPreferenceClickListener {
+                    zipLauncher.launch(arrayOf("*/*"))
                     true
                 }
             },
@@ -272,28 +335,46 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
         }
     }
 
-    private fun downloadModel() {
+    private fun downloadModel(usePack: Boolean) {
         val app = requireContext().applicationContext
         downloading = true
-        toast("正在下载手写模型（约 2.1 MB）…")
+        toast(if (usePack) "正在下载手写模型整包（约 2.2 MB）…" else "正在从内置资产安装手写模型…")
         lifecycleScope.launch {
             val ok =
                 withContext(Dispatchers.IO) {
                     HandwritingStorageBridge.sync(app)
-                    HandwritingModels.download(app)
+                    if (usePack) HandwritingModels.downloadPack(app) else HandwritingModels.download(app)
                 }
             downloading = false
             if (isAdded) {
                 toast(
                     if (ok) {
-                        "手写模型下载完成"
+                        "手写模型安装完成"
                     } else {
-                        "下载失败：请检查网络，或把 ochwpro.onnx 与 char_index.json 手动放到下面的目录"
+                        "安装失败：请检查网络，或把 ochwpro.onnx 与 char_index.json 手动放到下面的目录"
                     },
                 )
                 refresh(requireContext())
             }
         }
+    }
+
+    /** 复制整包 ZIP 的两个下载地址，方便手动下载后走本地导入。 */
+    private fun showPackLinks(ctx: Context) {
+        val urls = HandwritingModels.packUrls()
+        AlertDialog.Builder(ctx)
+            .setTitle("手写模型整包下载")
+            .setItems(
+                arrayOf("CNB 国内直连（推荐）", "GitHub 兜底"),
+            ) { _, which ->
+                runCatching {
+                    val manager = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    manager.setPrimaryClip(ClipData.newPlainText("handwriting model url", urls[which]))
+                    toast("链接已复制")
+                }.onFailure { toast(urls[which]) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun refresh(ctx: Context) {
@@ -314,7 +395,7 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
             if (HandwritingModels.isReady(ctx)) {
                 "已就绪 · ochwpro.onnx + char_index.json（MIT，可离线手写）"
             } else {
-                "未安装 · 点击下载约 2.1 MB，或按下面路径手动放置"
+                "未安装 · 点击下载/导入整包 ZIP（约 2.2 MB），或按下面路径手动放置"
             }
         // 显示「模型存放位置」开关的真实状态，权限/资料夹未就绪时给出可操作提示。
         findPreference<SwitchPreferenceCompat>("hw_use_user_dir")?.summary =

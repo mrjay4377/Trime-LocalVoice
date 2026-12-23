@@ -186,6 +186,19 @@ object LocalVoiceSettings {
     fun setDownloadSource(context: Context, value: Int) =
         prefs(context).edit().putInt("download_source", value.coerceIn(0, ModelCatalog.SOURCES.lastIndex)).apply()
 
+    /**
+     * 翻译语言包的下载源：与语音共用同一组档位文案（自动/官方/镜像 1-3），
+     * 但键独立，用户在语音页切换源不会影响翻译页。
+     */
+    fun translationDownloadSource(context: Context): Int =
+        prefs(context).getInt("translation_download_source", 0).coerceIn(0, ModelCatalog.SOURCES.lastIndex)
+
+    fun setTranslationDownloadSource(context: Context, value: Int) =
+        prefs(context).edit().putInt(
+            "translation_download_source",
+            value.coerceIn(0, ModelCatalog.SOURCES.lastIndex),
+        ).apply()
+
     fun threads(context: Context, family: String): Int =
         prefs(context).getInt("loc.$family.threads", 2).coerceIn(1, 8)
 

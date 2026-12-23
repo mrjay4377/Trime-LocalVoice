@@ -23,14 +23,17 @@
 package com.osfans.trime.handwriting
 
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 object HandwritingModels {
     const val DIR_NAME = "handwriting"
@@ -44,6 +47,19 @@ object HandwritingModels {
     private const val MODEL_SHA256 = "3902aaae38df8c17d02d9fd5dad5f0045a4e6cda26d1812244fd135974bccf15"
     private const val INDEX_SIZE = 51_317L
     private const val INDEX_SHA256 = "171cf2ac23731428ac9dd28f64be82dece5f66a0ca3d674ffb3b567b51532176"
+
+    /** 整包 ZIP：与语音模型一样支持 CNB 国内直连 + GitHub 双源下载与本地导入。 */
+    const val PACK_ZIP_NAME = "handwriting-ochwpro-int8-v1.zip"
+    private const val PACK_ZIP_SIZE = 2_282_577L
+    private const val PACK_ZIP_SHA256 =
+        "ca6dcbaf40ff2ff1c80ac14bdb7d7be0cd3e01e264d46d4572d10b731ebcd742"
+    private const val PACK_CNB_BASE =
+        "https://cnb.cool/trime-models/trime/-/releases/download/asr-models/"
+    private const val PACK_GITHUB_BASE =
+        "https://github.com/mrjay4377/Trime-LocalVoice/releases/download/asr-models/"
+
+    /** 双源顺序：CNB 国内直连优先，GitHub 兜底；与语音自动档位一致。 */
+    fun packUrls(): List<String> = listOf(PACK_CNB_BASE + PACK_ZIP_NAME, PACK_GITHUB_BASE + PACK_ZIP_NAME)
 
     /**
      * INT8 只有 modelscope 官方有（CyIME Release 只转存了 FP32，故不作备源）。
@@ -157,6 +173,92 @@ object HandwritingModels {
             downloadOne(INDEX_URLS, File(writable, INDEX_FILE), INDEX_SIZE, INDEX_SHA256)
         Timber.i("handwriting model download: model=%s index=%s", modelOk, indexOk)
         return modelOk && indexOk
+    }
+
+    /**
+     * 像语音模型一样「下载并安装整包 ZIP」：CNB 国内直连优先，GitHub 兜底，
+     * SHA-256 校验通过后解压到统一模型目录。APK 内置资产仍是离线兜底。
+     */
+    fun downloadPack(context: Context): Boolean {
+        migrateLegacy(context)
+        if (isReady(context)) return true
+        val zip = File(context.cacheDir, PACK_ZIP_NAME)
+        val ok = downloadOne(packUrls(), zip, PACK_ZIP_SIZE, PACK_ZIP_SHA256)
+        if (!ok) {
+            zip.delete()
+            return false
+        }
+        val installed = installPackZip(context, zip)
+        zip.delete()
+        return installed
+    }
+
+    /**
+     * 从用户选择的本地 ZIP 导入（SAF Uri，无需存储权限）。
+     * 包内需含 ochwpro.onnx + char_index.json，大小与 SHA-256 均按官方规格校验。
+     */
+    fun importFromZip(context: Context, uri: Uri): Boolean {
+        val zip = File(context.cacheDir, "handwriting_import.zip")
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(zip).use { output -> input.copyTo(output, 128 * 1024) }
+            } ?: return false
+            installPackZip(context, zip)
+        } catch (t: Throwable) {
+            Timber.w(t, "handwriting: import zip failed")
+            false
+        } finally {
+            zip.delete()
+        }
+    }
+
+    /** 解压整包 ZIP 并原子发布两个模型文件；任何校验失败都保留旧模型。 */
+    private fun installPackZip(context: Context, zip: File): Boolean {
+        val target = dir(context)
+        val parent = target.parentFile ?: return false
+        if (!parent.isDirectory && !parent.mkdirs()) return false
+        val tmp = File(parent, ".handwriting-import-${System.currentTimeMillis()}")
+        return try {
+            tmp.mkdirs()
+            ZipInputStream(zip.inputStream().buffered()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = File(entry.name).name
+                    if ((name == MODEL_FILE || name == INDEX_FILE) && !entry.isDirectory) {
+                        FileOutputStream(File(tmp, name)).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            val modelOk = verify(File(tmp, MODEL_FILE), MODEL_SIZE, MODEL_SHA256)
+            val indexOk = verify(File(tmp, INDEX_FILE), INDEX_SIZE, INDEX_SHA256)
+            if (!modelOk || !indexOk) return false
+            if (!target.isDirectory && !target.mkdirs()) return false
+            listOf(MODEL_FILE, INDEX_FILE).forEach { name ->
+                val src = File(tmp, name)
+                val dest = File(target, name)
+                val staged = File(target, "$name.new")
+                src.copyTo(staged, overwrite = true)
+                if (dest.exists() && !dest.delete()) throw IllegalStateException("无法替换旧模型：$name")
+                if (!staged.renameTo(dest)) staged.copyTo(dest, overwrite = true)
+                staged.delete()
+            }
+            Timber.i("handwriting: installed from pack zip at %s", target.absolutePath)
+            true
+        } catch (t: Throwable) {
+            Timber.w(t, "handwriting: install pack zip failed")
+            false
+        } finally {
+            tmp.deleteRecursively()
+        }
     }
 
     /**

@@ -31,33 +31,108 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 object OfflineTranslator {
     private const val SRC_ZH = "zh-Hans"
     private const val PIVOT = "en"
 
-    val DIRECTION_VALUES = arrayOf("auto", "zh_en", "en_zh", "zh_ja", "zh_ko", "zh_fr", "zh_de", "zh_es", "zh_ru")
-    val DIRECTION_LABELS = arrayOf(
-        "自动（中文 ⇄ 英文）",
-        "中文 → 英文",
-        "英文 → 中文",
-        "中文 → 日语（经英文中转）",
-        "中文 → 韩语（经英文中转）",
-        "中文 → 法语（经英文中转）",
-        "中文 → 德语（经英文中转）",
-        "中文 → 西班牙语（经英文中转）",
-        "中文 → 俄语（经英文中转）",
+    /**
+     * 自建翻译语言包（整包 ZIP）托管地址：CNB 国内直连优先，GitHub 兜底。
+     * 与语音模型共用下载策略（测速选源、断点续传、失败回退），但使用独立 release。
+     */
+    private const val PACK_CNB_BASE =
+        "https://cnb.cool/trime-models/trime/-/releases/download/translation-models/"
+    private const val PACK_GITHUB_BASE =
+        "https://github.com/mrjay4377/Trime-LocalVoice/releases/download/translation-models/"
+    private val PACK_MIRROR_PREFIXES = listOf(
+        "",
+        "",
+        "https://ghproxy.net/",
+        "https://ghfast.top/",
+        "https://fastgit.cc/",
     )
 
-    private val TARGET_LABELS = mapOf(
+    private val LANG_LABELS = mapOf(
         "ja" to "日语",
         "ko" to "韩语",
         "fr" to "法语",
         "de" to "德语",
         "es" to "西班牙语",
         "ru" to "俄语",
+        "it" to "意大利语",
+        "pt" to "葡萄牙语",
+        "ar" to "阿拉伯语",
+        "th" to "泰语",
+        "vi" to "越南语",
+        "nl" to "荷兰语",
+        "tr" to "土耳其语",
+        "pl" to "波兰语",
     )
+
+    private fun zhTo(code: String): Pair<String, Pair<String, List<LanguagePair>>> =
+        "zh_$code" to (
+            "中文 → ${LANG_LABELS[code] ?: code}（经英文 · 需 2 包）" to
+                listOf(LanguagePair(SRC_ZH, PIVOT), LanguagePair(PIVOT, code))
+            )
+
+    private fun toZh(code: String): Pair<String, Pair<String, List<LanguagePair>>> =
+        "${code}_zh" to (
+            "${LANG_LABELS[code] ?: code} → 中文（经英文 · 需 2 包）" to
+                listOf(LanguagePair(code, PIVOT), LanguagePair(PIVOT, SRC_ZH))
+            )
+
+    private fun toEn(code: String): Pair<String, Pair<String, List<LanguagePair>>> =
+        "${code}_en" to (
+            "${LANG_LABELS[code] ?: code} → 英文" to
+                listOf(LanguagePair(code, PIVOT))
+            )
+
+    private fun pivotPair(
+        src: String,
+        tgt: String,
+    ): Pair<String, Pair<String, List<LanguagePair>>> =
+        "${src}_$tgt" to (
+            "${LANG_LABELS[src] ?: src} → ${LANG_LABELS[tgt] ?: tgt}（经英文 · 需 2 包）" to
+                listOf(LanguagePair(src, PIVOT), LanguagePair(PIVOT, tgt))
+            )
+
+    /** 全部可选方向（auto 另算）：每项为 显示标签 → 所需语向链。 */
+    private val DIRECTIONS: LinkedHashMap<String, Pair<String, List<LanguagePair>>> = linkedMapOf(
+        "zh_en" to ("中文 → 英文" to listOf(LanguagePair(SRC_ZH, PIVOT))),
+        "en_zh" to ("英文 → 中文" to listOf(LanguagePair(PIVOT, SRC_ZH))),
+        // 中文 → 各语种（经英文中转）
+        zhTo("ja"),
+        zhTo("ko"),
+        zhTo("fr"),
+        zhTo("de"),
+        zhTo("es"),
+        zhTo("ru"),
+        zhTo("it"),
+        zhTo("pt"),
+        zhTo("ar"),
+        zhTo("th"),
+        zhTo("vi"),
+        zhTo("nl"),
+        zhTo("tr"),
+        zhTo("pl"),
+        // 中日韩互通（经英文中转）
+        toZh("ja"),
+        toZh("ko"),
+        pivotPair("ja", "ko"),
+        pivotPair("ko", "ja"),
+        // 各语种 → 英文
+        toEn("ja"),
+        toEn("ko"),
+        toEn("fr"),
+        toEn("de"),
+        toEn("es"),
+        toEn("ru"),
+    )
+
+    val DIRECTION_VALUES: Array<String> = arrayOf("auto") + DIRECTIONS.keys
+    val DIRECTION_LABELS: Array<String> = arrayOf("自动（中文 ⇄ 英文）") + DIRECTIONS.values.map { it.first }
 
     /** Foxlet 每个进程只允许一个活动客户端；输入法服务内统一复用。 */
     @Volatile
@@ -164,26 +239,17 @@ object OfflineTranslator {
 
     data class Chain(val pairs: List<LanguagePair>, val label: String)
 
-    /** 中文到非英语语种走 pivot：zh-Hans → en → 目标语（Foxlet 原生支持）。 */
+    /** 按方向取模型链：英文为中转枢纽，非英语互译走两跳。 */
     fun chain(direction: String, sourceIsChinese: Boolean): Chain {
-        val d = if (direction in DIRECTION_VALUES) direction else "auto"
-        return when (d) {
-            "zh_en" -> Chain(listOf(LanguagePair(SRC_ZH, PIVOT)), "中文 → 英文")
-            "en_zh" -> Chain(listOf(LanguagePair(PIVOT, SRC_ZH)), "英文 → 中文")
-            "auto" ->
-                if (sourceIsChinese) {
-                    Chain(listOf(LanguagePair(SRC_ZH, PIVOT)), "中文 → 英文")
-                } else {
-                    Chain(listOf(LanguagePair(PIVOT, SRC_ZH)), "英文 → 中文")
-                }
-            else -> {
-                val target = d.removePrefix("zh_")
-                Chain(
-                    listOf(LanguagePair(SRC_ZH, PIVOT), LanguagePair(PIVOT, target)),
-                    "中文 → ${TARGET_LABELS[target] ?: target}（经英文中转）",
-                )
+        if (direction == "auto") {
+            return if (sourceIsChinese) {
+                Chain(listOf(LanguagePair(SRC_ZH, PIVOT)), "中文 → 英文")
+            } else {
+                Chain(listOf(LanguagePair(PIVOT, SRC_ZH)), "英文 → 中文")
             }
         }
+        val spec = DIRECTIONS[direction] ?: DIRECTIONS["zh_en"]!!
+        return Chain(spec.second, spec.first)
     }
 
     /**
@@ -224,11 +290,105 @@ object OfflineTranslator {
             .onFailure { Timber.w(it, "foxlet findUsable failed") }
             .getOrNull()
 
-    /** 下载 / 校验语言包；失败返回 null（调用方提示用户检查网络）。 */
-    suspend fun prepare(context: Context, pair: LanguagePair): InstalledModel? =
+    /**
+     * 统一的「该语向是否可用」判定：Foxlet 自动下载包或本地 ZIP 导入包任一齐整即可。
+     * 翻译链路 [translate] 正是按这个顺序回退，所以状态提示与诊断必须用同一口径，
+     * 否则会出现「设置里已导入、翻译却提示缺包」。
+     */
+    suspend fun ready(context: Context, pair: LanguagePair): Boolean =
+        installed(context, pair) != null || importedReady(context, pair)
+
+    /** 语种代码转中文名，供缺包提示、诊断报告与设置页统一使用。 */
+    fun langLabel(code: String): String =
+        when {
+            code.startsWith("zh") -> "中文"
+            code == "en" -> "英文"
+            else -> LANG_LABELS[code] ?: code
+        }
+
+    fun pairLabel(pair: LanguagePair): String = "${langLabel(pair.source)} → ${langLabel(pair.target)}"
+
+    /** 单个语向包的精确状态；需在 Dispatchers.IO 调用。 */
+    enum class PairState { AUTO_READY, IMPORTED_READY, MISPLACED, MISSING }
+
+    suspend fun pairState(context: Context, pair: LanguagePair): PairState =
+        when {
+            installed(context, pair) != null -> PairState.AUTO_READY
+            importedReady(context, pair) -> PairState.IMPORTED_READY
+            findLooseImported(context, pair) != null -> PairState.MISPLACED
+            else -> PairState.MISSING
+        }
+
+    /** Foxlet 内置源下载 / 校验语言包；失败返回 null（作为自建 ZIP 失败后的兜底）。 */
+    private suspend fun prepareOfficial(context: Context, pair: LanguagePair): InstalledModel? =
         runCatching { obtain(context).models.prepare(pair) }
             .onFailure { Timber.w(it, "foxlet prepare failed") }
             .getOrNull()
+
+    /** 兼容旧调用：仍走 Foxlet 内置源。设置页已改用 [ensurePack]。 */
+    suspend fun prepare(context: Context, pair: LanguagePair): InstalledModel? = prepareOfficial(context, pair)
+
+    /** 语向对应的整包 ZIP 名，与上传 CNB/GitHub 的命名一致。 */
+    fun packZipName(pair: LanguagePair): String = "foxlet-${codeOf(pair)}.zip"
+
+    /**
+     * 与语音「下载源」完全一致的档位映射：自动 = CNB + GitHub 并发测速；
+     * 官方 = GitHub；镜像 1-3 = GitHub 前缀镜像。
+     */
+    fun packUrls(pair: LanguagePair, sourceIndex: Int): List<String> {
+        val name = packZipName(pair)
+        val github = PACK_GITHUB_BASE + name
+        return when (sourceIndex) {
+            0 -> listOf(PACK_CNB_BASE + name, github)
+            1 -> listOf(github)
+            in PACK_MIRROR_PREFIXES.indices -> listOf(PACK_MIRROR_PREFIXES[sourceIndex] + github)
+            else -> listOf(PACK_CNB_BASE + name, github)
+        }
+    }
+
+    /** 设置页「手动下载」展示的整包链接：国内直连放前面，GitHub 兜底。 */
+    fun manualPackUrls(pairs: List<LanguagePair>): List<Pair<String, String>> =
+        pairs.flatMap { pair ->
+            listOf(
+                "${pair.source} → ${pair.target} · 整包 ZIP（CNB 国内直连）" to
+                    (PACK_CNB_BASE + packZipName(pair)),
+                "${pair.source} → ${pair.target} · 整包 ZIP（GitHub）" to
+                    (PACK_GITHUB_BASE + packZipName(pair)),
+            )
+        }
+
+    /**
+     * 下载整包 ZIP 并安装为本地导入模型；已安装时直接返回 true。
+     * 下载走 ModelInstaller 的双源测速/断点续传；自建包不可用时回退 Foxlet 内置源。
+     */
+    suspend fun ensurePack(
+        context: Context,
+        pair: LanguagePair,
+        sourceIndex: Int,
+        isActive: () -> Boolean = { true },
+        onStage: suspend (phase: String, percent: Int, note: String) -> Unit = { _, _, _ -> },
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            if (installed(context, pair) != null || importedReady(context, pair)) return@withContext true
+            val app = context.applicationContext
+            val name = packZipName(pair)
+            val zip = File(ModelInstaller.packCacheRoot(app), name)
+            val meta = File(zip.path + ".url")
+            var ok = false
+            runCatching {
+                ModelInstaller.downloadWithFallback(packUrls(pair, sourceIndex), zip, meta, isActive, onStage)
+                onStage(ModelInstaller.PHASE_EXTRACT, 0, "正在解压 $name")
+                ok = installPackZip(app, zip, pair)
+            }.onFailure { Timber.w(it, "translation pack install failed: $name") }
+            zip.delete()
+            meta.delete()
+            if (ok) {
+                true
+            } else {
+                Timber.i("translation pack unavailable, fallback to foxlet catalog: $name")
+                prepareOfficial(app, pair) != null
+            }
+        }
 
     suspend fun delete(context: Context, pair: LanguagePair): Boolean =
         runCatching {
@@ -272,9 +432,103 @@ object OfflineTranslator {
         return core(pair.source) + core(pair.target)
     }
 
-    /** 本地导入的模型是否齐整可用（能构成 ModelFiles）。 */
+    /** 本地导入的模型是否齐整可用（能构成 ModelFiles）。只看规范子目录——翻译真正读取的位置。 */
     fun importedReady(context: Context, pair: LanguagePair): Boolean =
         runCatching { ModelFiles.fromDirectory(importDir(context, pair)) }.isSuccess
+
+    /**
+     * 在导入根目录（含根目录本身、历史遗留 filesDir/foxlet-import，深度 ≤3）里递归寻找
+     * 该语向的完整模型集。用于诊断「磁盘明明有文件、规范子目录却为空」的错位/手放情况——
+     * 例如把 ZIP 直接解压进 models/foxlet-import 根目录（没有 <from>-<to> 子目录）。
+     * 只读，不改动文件；找到即返回所在目录，找不到返回 null。
+     */
+    fun findLooseImported(context: Context, pair: LanguagePair): File? {
+        val code = codeOf(pair)
+        val canonical = importDir(context, pair)
+        val roots = buildList {
+            add(importRoot(context))
+            runCatching { File(context.filesDir, "foxlet-import") }.getOrNull()?.let { add(it) }
+        }
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            for (dir in walkDirs(root, 3).sortedBy { it.path.length }) {
+                if (dir.absolutePath == canonical.absolutePath) continue
+                if (hasCompleteModelSet(dir, code)) return dir
+            }
+        }
+        return null
+    }
+
+    /** 递归收集目录及其子目录（深度限制），按路径长度升序（浅目录优先）。 */
+    private fun walkDirs(dir: File, maxDepth: Int): List<File> = buildList {
+        add(dir)
+        if (maxDepth <= 0) return@buildList
+        (dir.listFiles() ?: emptyArray()).filter { it.isDirectory }.forEach { child ->
+            addAll(walkDirs(child, maxDepth - 1))
+        }
+    }
+
+    /**
+     * 把错位的模型集搬进规范子目录 `<from>-<to>/`，让导入模型立即可用。
+     * 只复制属于该语向的文件（model/lex/vocab），避免把根目录里其它语向的文件也一起搬走。
+     * 成功返回 true。
+     */
+    fun adoptImported(context: Context, pair: LanguagePair): Boolean {
+        val found = findLooseImported(context, pair) ?: return false
+        val canonical = importDir(context, pair)
+        val parent = canonical.parentFile ?: return false
+        if (!parent.isDirectory && !parent.mkdirs()) return false
+        val code = codeOf(pair)
+        val tmp = File(parent, ".tmp-${canonical.name}-${System.currentTimeMillis()}")
+        return try {
+            tmp.mkdirs()
+            var copied = 0
+            modelFilesIn(found, code).forEach { f ->
+                f.copyTo(File(tmp, f.name), overwrite = true)
+                copied++
+            }
+            if (copied == 0) return false
+            ModelFiles.fromDirectory(tmp) // 校验齐整
+            val previous = File(parent, ".${canonical.name}.previous")
+            previous.deleteRecursively()
+            if (canonical.exists() && !canonical.renameTo(previous)) return false
+            if (!tmp.renameTo(canonical)) {
+                if (previous.exists()) previous.renameTo(canonical)
+                return false
+            }
+            previous.deleteRecursively()
+            externalCache = externalCache - pair
+            // 规范位置已齐整，清掉原处的副本，避免「已就绪」却仍占着两份空间。
+            modelFilesIn(found, code).forEach { f ->
+                if (File(canonical, f.name).isFile) f.delete()
+            }
+            Timber.i("adopt imported %s-%s from %s", pair.source, pair.target, found.absolutePath)
+            true
+        } catch (t: Throwable) {
+            Timber.w(t, "adopt imported failed: %s-%s", pair.source, pair.target)
+            false
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    /** 目录里属于某语向的模型文件（model/lex/vocab 三类），按文件名里是否含该语向 code 匹配。 */
+    private fun modelFilesIn(dir: File, code: String): List<File> =
+        (dir.listFiles() ?: emptyArray()).filter { f ->
+            val n = f.name
+            val isModelBin = (n.startsWith("model.") || n.startsWith("lex.")) && n.endsWith(".bin")
+            val isVocab = n.contains("vocab") && n.endsWith(".spm")
+            (isModelBin || isVocab) && n.contains(code, ignoreCase = true)
+        }
+
+    /** 目录是否含该语向完整的模型文件集（model + lex + 非 trg 的 vocab）。 */
+    private fun hasCompleteModelSet(dir: File, code: String): Boolean {
+        val files = modelFilesIn(dir, code)
+        if (files.isEmpty()) return false
+        return files.any { it.name.startsWith("model.") } &&
+            files.any { it.name.startsWith("lex.") } &&
+            files.any { it.name.contains("vocab") && !it.name.startsWith("trg") }
+    }
 
     /** 构造本地导入的外部模型；目录不齐整返回 null。 */
     private fun externalModel(context: Context, pair: LanguagePair): ExternalModel? {
@@ -342,7 +596,94 @@ object OfflineTranslator {
                 "model.enru.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/db6b48bb-b563-4ea1-bbf4-b033fa9cc482.bin",
                 "vocab.enru.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/568807dd-9620-4c4d-a0b5-d651d64c0ab0.spm",
             ),
+        ("ja" to "en") to
+            listOf(
+                "lex.50.50.jaen.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/4e6b3270-8a2f-491d-b717-f99749328622.bin",
+                "model.jaen.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/2b066368-11b5-4cee-92e8-e6156b334f80.bin",
+                "vocab.jaen.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/6f4898e3-ebaa-4a79-a1af-93a4f65b96fa.spm",
+            ),
+        ("ko" to "en") to
+            listOf(
+                "lex.50.50.koen.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/66a51334-41dd-4f08-bd22-6016035d6904.bin",
+                "model.koen.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/bf6d1f85-351f-4934-934d-8a7b0d118270.bin",
+                "vocab.koen.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/409950da-3a7f-4a0a-bd3e-9f655d7150eb.spm",
+            ),
+        ("fr" to "en") to
+            listOf(
+                "lex.50.50.fren.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/c4d99496-81bf-480f-b0bb-3aebacdcbe8e.bin",
+                "model.fren.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/8ef78b1c-df6c-49fc-8cae-cf8c0c2a6630.bin",
+                "vocab.fren.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/11ecb9da-60dd-4b39-aa12-27883099294b.spm",
+            ),
+        ("de" to "en") to
+            listOf(
+                "lex.50.50.deen.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/d0e4efcb-6145-43db-a69e-568904cc2925.bin",
+                "model.deen.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/f44b1b1b-9df6-4ece-971e-0e5ce96fae54.bin",
+                "vocab.deen.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/8ad4d93e-21e6-4862-81d5-c1c3a7d0767b.spm",
+            ),
+        ("es" to "en") to
+            listOf(
+                "lex.50.50.esen.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/a55a9cf2-8a8c-4942-a528-91e93d081746.bin",
+                "model.esen.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/d7256ea9-7731-4f15-866c-62998eef93b9.bin",
+                "vocab.esen.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/8695cc3d-7897-4c29-808b-bc983a93d1cd.spm",
+            ),
+        ("ru" to "en") to
+            listOf(
+                "lex.50.50.ruen.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260901210100--fd808a7b-0081-427d-83a5-7043bdd97a87--215ca362-0436-495d-b89d-542187b696cb.bin",
+                "model.ruen.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260901210056--9781ee2a-d15e-4fe8-893d-687193373fff--37b65106-c6cd-4ed2-a28e-3acd72725429.bin",
+                "vocab.ruen.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260901210058--222363ca-4a98-48a9-9162-65acdffc2572--ba370dc8-709d-42cd-b68c-83b912bd3e38.spm",
+            ),
+        ("en" to "it") to
+            listOf(
+                "lex.50.50.enit.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/3730ff60-2291-4c87-888d-2dc4593b20db.bin",
+                "model.enit.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/29ae0d70-5e37-49e8-8da6-3e2c58da61d1.bin",
+                "vocab.enit.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/d9d5ffa9-b919-4491-9ab6-3dec34459768.spm",
+            ),
+        ("en" to "pt") to
+            listOf(
+                "lex.50.50.enpt.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/c4192576-e76a-4edc-9346-1f90af10f6ae.bin",
+                "model.enpt.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/357d1004-e004-4f93-bbb5-b6b90641e9b4.bin",
+                "vocab.enpt.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/e5688e52-a5c1-458b-9dbb-459fdcec0b7d.spm",
+            ),
+        ("en" to "ar") to
+            listOf(
+                "lex.50.50.enar.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/d821aec4-485b-4747-b643-6e63cda5117d.bin",
+                "model.enar.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/e282aa49-a77e-466e-b1b7-f98f34a9ea58.bin",
+                "vocab.enar.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/793d9667-7929-4375-855d-96bbed2f113d.spm",
+            ),
+        ("en" to "th") to
+            listOf(
+                "lex.50.50.enth.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260522192813--1deee5a6-eaef-4499-9443-20093491c48e--6300f5fe-62db-4288-8c14-7f1cee1b6a97.bin",
+                "model.enth.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260522192810--5cccab3e-c1fb-4de9-b2a1-607dc2280cb2--f3cb18dc-47f6-4ad8-bede-9319e0e6c88c.bin",
+                "vocab.enth.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260522192803--a787bf34-c470-405e-a69c-83fa1f38afe4--bf006223-e68d-4785-b86a-040edbb6a6a4.spm",
+            ),
+        ("en" to "vi") to
+            listOf(
+                "lex.50.50.envi.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260522192836--32f34bd8-c481-4c26-aad9-eeddaac9cd79--cd40019d-37ce-4a14-8f11-ccddc804e7a2.bin",
+                "model.envi.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260522192834--e5c737d0-a39d-4bb8-8832-2bcc5ef45e5c--991fc4d6-87c3-476d-b879-ddeff0b6cae0.bin",
+                "vocab.envi.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/20260522192839--8cf85580-732e-484a-8b75-7417bbef3c69--a5f5c4c0-3c8f-452d-ba95-68948247d1a4.spm",
+            ),
+        ("en" to "nl") to
+            listOf(
+                "lex.50.50.ennl.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/c1f02d64-5e29-4181-b85a-0f70a9ac1c70.bin",
+                "model.ennl.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/f0f9326d-b77a-4c9f-92ac-2c9bc62e16bc.bin",
+                "vocab.ennl.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/aea15ce7-3431-4186-b922-29b3f5d687ee.spm",
+            ),
+        ("en" to "tr") to
+            listOf(
+                "lex.50.50.entr.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/ed96fb89-d560-415b-9391-e5dc8edd13fa.bin",
+                "model.entr.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/f48948a5-06b1-465b-a0dc-ea1a1a52323d.bin",
+                "vocab.entr.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/462a6fc1-0f2d-4b61-ae3f-147bd9f9d588.spm",
+            ),
+        ("en" to "pl") to
+            listOf(
+                "lex.50.50.enpl.s2t.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/12451e17-4901-4327-b78d-903e9ff7529d.bin",
+                "model.enpl.intgemm.alphas.bin" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/640bd7ef-a977-417f-903c-00b5217cb7de.bin",
+                "vocab.enpl.spm" to "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models/dd8a3019-bd2f-405e-b95d-0cce7a29be2d.spm",
+            ),
     )
+
+    /** 全部可下载的语向包（设置页「全部语言包」入口使用）。 */
+    fun allPairs(): List<LanguagePair> = CODE_PAIRS.values.distinct()
 
     /** 设置页「手动下载」：当前所需各语向的下载 URL（标签 + 链接）。 */
     fun manualDownloadUrls(pairs: List<LanguagePair>): List<Pair<String, String>> =
@@ -355,58 +696,130 @@ object OfflineTranslator {
     /**
      * 从本地 ZIP 导入指定语向模型。SAF 读 ZIP → 拍平解压到临时目录 → 按语向 code 过滤
      * 其它语向的文件（容忍一个 ZIP 含多语向）→ ModelFiles.fromDirectory 校验 → 原子落盘。
-     * 成功返回 true；任何一步失败回滚并返回 false。
      */
     suspend fun importFromZip(context: Context, uri: Uri, pair: LanguagePair): Boolean =
         withContext(Dispatchers.IO) {
+            val stream = context.contentResolver.openInputStream(uri) ?: return@withContext false
+            stream.use { installPackStream(context, it, pair) }
+        }
+
+    /** ZIP 内模型文件名里的语向 code 与 LanguagePair 的对应（与 [MANUAL_URLS] 一致）。 */
+    private val CODE_PAIRS: Map<String, LanguagePair> = mapOf(
+        "zhen" to LanguagePair(SRC_ZH, PIVOT),
+        "enzh" to LanguagePair(PIVOT, SRC_ZH),
+        "enja" to LanguagePair(PIVOT, "ja"),
+        "enko" to LanguagePair(PIVOT, "ko"),
+        "enfr" to LanguagePair(PIVOT, "fr"),
+        "ende" to LanguagePair(PIVOT, "de"),
+        "enes" to LanguagePair(PIVOT, "es"),
+        "enru" to LanguagePair(PIVOT, "ru"),
+        "jaen" to LanguagePair("ja", PIVOT),
+        "koen" to LanguagePair("ko", PIVOT),
+        "fren" to LanguagePair("fr", PIVOT),
+        "deen" to LanguagePair("de", PIVOT),
+        "esen" to LanguagePair("es", PIVOT),
+        "ruen" to LanguagePair("ru", PIVOT),
+        "enit" to LanguagePair(PIVOT, "it"),
+        "enpt" to LanguagePair(PIVOT, "pt"),
+        "enar" to LanguagePair(PIVOT, "ar"),
+        "enth" to LanguagePair(PIVOT, "th"),
+        "envi" to LanguagePair(PIVOT, "vi"),
+        "ennl" to LanguagePair(PIVOT, "nl"),
+        "entr" to LanguagePair(PIVOT, "tr"),
+        "enpl" to LanguagePair(PIVOT, "pl"),
+    )
+
+    private val MODEL_CODE = Regex("(?:model|lex|srcvocab|vocab)\\.[A-Za-z0-9.]*?([a-z]{4})[A-Za-z0-9.]*\\.(?:bin|spm)", RegexOption.IGNORE_CASE)
+
+    /** 从 ZIP 条目名里识别语向，识别不出返回 null。 */
+    private fun detectPairFromNames(names: List<String>): LanguagePair? {
+        for (name in names) {
+            val m = MODEL_CODE.find(name) ?: continue
+            CODE_PAIRS[m.groupValues[1].lowercase()]?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * 自动识别本地 ZIP 的语向并导入；识别失败返回 null（由调用方让用户手选语向）。
+     * 只遍历 ZIP 目录项，不解压，速度很快。
+     */
+    suspend fun detectPairFromZip(context: Context, uri: Uri): LanguagePair? =
+        withContext(Dispatchers.IO) {
             runCatching {
-                val dest = importDir(context, pair)
-                val tmp = File(dest, ".tmp-${System.currentTimeMillis()}")
-                tmp.mkdirs()
-                try {
-                    // 流式解压并「拍平」：只用文件名，忽略 ZIP 目录层级（用户常从文件夹压缩，
-                    // 文件可能在任意子目录）。File(name).name 同时天然过滤掉 ../ 与绝对路径。
-                    ZipInputStream(context.contentResolver.openInputStream(uri)).use { zis ->
+                val stream = context.contentResolver.openInputStream(uri) ?: return@withContext null
+                stream.use { input ->
+                    ZipInputStream(input).use { zis ->
+                        val names = mutableListOf<String>()
                         var entry = zis.nextEntry
-                        while (entry != null) {
-                            val base = File(entry.name).name
-                            if (base.isNotEmpty() && base != "." && !entry.isDirectory) {
-                                FileOutputStream(File(tmp, base)).use { out ->
-                                    val buf = ByteArray(64 * 1024)
-                                    var n = zis.read(buf)
-                                    while (n > 0) {
-                                        out.write(buf, 0, n)
-                                        n = zis.read(buf)
-                                    }
-                                }
-                            }
+                        while (entry != null && names.size < 64) {
+                            names += File(entry.name).name
                             zis.closeEntry()
                             entry = zis.nextEntry
                         }
+                        detectPairFromNames(names)
                     }
-                    // 只保留目标语向的文件；若一个都不剩（用户重命名过），不删，交给 fromDirectory 判断。
-                    val code = codeOf(pair)
-                    val matched = tmp.listFiles()?.filter { it.name.contains(code, ignoreCase = true) }
-                    if (matched != null && matched.isNotEmpty()) {
-                        (tmp.listFiles() ?: emptyArray()).filter { it !in matched }.forEach { it.delete() }
-                    }
-                    // 目录里能构成一套模型才继续；否则抛异常回滚。
-                    ModelFiles.fromDirectory(tmp)
-                    // 原子替换旧模型。
-                    dest.deleteRecursively()
-                    dest.mkdirs()
-                    (tmp.listFiles() ?: emptyArray()).forEach { f ->
-                        f.copyTo(File(dest, f.name), overwrite = true)
-                    }
-                    tmp.deleteRecursively()
-                    externalCache = externalCache - pair
-                    true
-                } catch (t: Throwable) {
-                    tmp.deleteRecursively()
-                    false
                 }
-            }.getOrDefault(false)
+            }.onFailure { Timber.w(it, "detect translation zip pair failed") }.getOrNull()
         }
+
+    /** 下载缓存里的整包 ZIP 走同一套解压/校验/发布逻辑。 */
+    private fun installPackZip(context: Context, zip: File, pair: LanguagePair): Boolean =
+        zip.inputStream().buffered().use { installPackStream(context, it, pair) }
+
+    /**
+     * 解压任意 ZIP 流并安装到 [pair]。临时目录是 dest 的兄弟目录——放在 dest 内部会在
+     * 原子替换时被 deleteRecursively() 一起删掉，这是旧导入偶发「成功但目录为空」的根因。
+     */
+    private fun installPackStream(context: Context, stream: InputStream, pair: LanguagePair): Boolean {
+        val dest = importDir(context, pair)
+        val parent = dest.parentFile ?: return false
+        if (!parent.isDirectory && !parent.mkdirs()) return false
+        val tmp = File(parent, ".tmp-${dest.name}-${System.currentTimeMillis()}")
+        return try {
+            tmp.mkdirs()
+            ZipInputStream(stream).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val base = File(entry.name).name
+                    if (base.isNotEmpty() && base != "." && !entry.isDirectory) {
+                        FileOutputStream(File(tmp, base)).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var n = zis.read(buf)
+                            while (n > 0) {
+                                out.write(buf, 0, n)
+                                n = zis.read(buf)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            // 只保留目标语向的文件；若一个都不剩（用户重命名过），交给 fromDirectory 判断。
+            val code = codeOf(pair)
+            val matched = tmp.listFiles()?.filter { it.name.contains(code, ignoreCase = true) }
+            if (!matched.isNullOrEmpty()) {
+                (tmp.listFiles() ?: emptyArray()).filter { it !in matched }.forEach { it.delete() }
+            }
+            ModelFiles.fromDirectory(tmp)
+            val previous = File(parent, ".${dest.name}.previous")
+            previous.deleteRecursively()
+            if (dest.exists() && !dest.renameTo(previous)) return false
+            if (!tmp.renameTo(dest)) {
+                if (previous.exists()) previous.renameTo(dest)
+                return false
+            }
+            previous.deleteRecursively()
+            externalCache = externalCache - pair
+            true
+        } catch (t: Throwable) {
+            Timber.w(t, "translation pack import failed: ${pair.source}-${pair.target}")
+            false
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
 
     /** 删除本地导入的模型。 */
     fun deleteImported(context: Context, pair: LanguagePair): Boolean =

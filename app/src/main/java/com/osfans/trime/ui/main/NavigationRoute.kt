@@ -17,6 +17,7 @@ import com.osfans.trime.ui.main.settings.GeneralSettingsFragment
 import com.osfans.trime.ui.main.settings.HandwritingSettingsFragment
 import com.osfans.trime.ui.main.settings.KeyboardSettingsFragment
 import com.osfans.trime.ui.main.settings.LocalAsrSettingsFragment
+import com.osfans.trime.ui.main.settings.ModelHubFragment
 import com.osfans.trime.ui.main.settings.OcrSettingsFragment
 import com.osfans.trime.ui.main.settings.TranslationSettingsFragment
 import com.osfans.trime.ui.main.settings.TtsSettingsFragment
@@ -71,6 +72,9 @@ sealed class NavigationRoute : Parcelable {
 
     @Serializable
     data object Ocr : NavigationRoute()
+
+    @Serializable
+    data object ModelHub : NavigationRoute()
 
     @Serializable
     data object Advanced : NavigationRoute()
@@ -131,6 +135,9 @@ sealed class NavigationRoute : Parcelable {
             }
             fragment<OcrSettingsFragment, Ocr> {
                 label = ctx.getString(R.string.ocr_settings)
+            }
+            fragment<ModelHubFragment, ModelHub> {
+                label = "离线模型与自检"
             }
             fragment<AdvancedSettingsFragment, Advanced> {
                 label = ctx.getString(R.string.advanced)

@@ -16,6 +16,12 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// 版本口径统一：构建脚本传入 -PbuildVersionName=v162 时，文件名 / 关于页 / 系统应用信息
+// 都显示 v162（关于页再带 -release 后缀），versionCode 随包号递增，不再出现 3.3.14 干扰。
+// 未传参时回退上游 git describe 与旧版版本号，避免影响原版构建。
+val buildVersion = project.buildVersionName
+val releaseNumber = buildVersion.removePrefix("v").toIntOrNull()
+
 android {
     namespace = "com.osfans.trime"
     compileSdk = 37
@@ -27,20 +33,20 @@ android {
         applicationId = "com.osfans.trime.localvoice"
         minSdk = 21
         targetSdk = 37
-        versionCode = 20270101
-        versionName = "3.3.14"
+        versionCode = if (releaseNumber != null) 20270000 + releaseNumber else 20270101
+        versionName = releaseNumber?.let { "v$it" } ?: "3.3.14"
 
         multiDexEnabled = true
         buildConfigField("String", "BUILDER", "\"${project.builder}\"")
         buildConfigField("long", "BUILD_TIMESTAMP", project.buildTimestamp)
         buildConfigField("String", "BUILD_COMMIT_HASH", "\"${project.buildCommitHash}\"")
         buildConfigField("String", "BUILD_GIT_REPO", "\"${project.buildGitRepo}\"")
-        buildConfigField("String", "BUILD_VERSION_NAME", "\"${project.buildVersionName}\"")
+        buildConfigField("String", "BUILD_VERSION_NAME", "\"$buildVersion\"")
     }
 
     base {
         // https://www.norio.be/blog/archivesBaseName-removed-from-gradle9.html
-        archivesName = "${android.defaultConfig.applicationId}-$buildVersionName"
+        archivesName = "${android.defaultConfig.applicationId}-$buildVersion"
     }
 
     buildFeatures {

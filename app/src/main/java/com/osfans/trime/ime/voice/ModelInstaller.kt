@@ -387,7 +387,10 @@ object ModelInstaller {
     }
 
     /** 下载缓存目录，优先使用应用私有外部目录（空间比内部存储充足）。 */
-    private fun cacheRoot(context: Context): File =
+    private fun cacheRoot(context: Context): File = packCacheRoot(context)
+
+    /** 供翻译/手写包复用的下载缓存目录（与语音共用同一套断点续传空间）。 */
+    fun packCacheRoot(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.noBackupFilesDir, "voice_download")
             .apply { mkdirs() }
 
@@ -848,7 +851,11 @@ object ModelInstaller {
     /**
      * 依次尝试候选源（已按实测速度排序）；换源时丢弃上一源留下的不完整分片。
      */
-    private suspend fun downloadWithFallback(
+    /**
+     * 通用双源下载入口（语音/翻译/手写共用）：并发测速选最快源，失败自动回退。
+     * 翻译与手写包也走这里，下载策略与语音完全一致，不再各自维护一套 HTTP 代码。
+     */
+    suspend fun downloadWithFallback(
         urls: List<String>,
         dest: File,
         resumeMeta: File,

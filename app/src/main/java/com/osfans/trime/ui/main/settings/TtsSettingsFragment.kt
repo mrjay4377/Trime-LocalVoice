@@ -355,21 +355,27 @@ class TtsSettingsFragment : PaddingPreferenceFragment() {
 
     /** 已就绪后的操作：试听 / 手动下载 / 删除。 */
     private fun showInstalledActions(ctx: Context, lang: TtsModelStore.Lang) {
-        val actions = arrayOf("试听一句（中英混排）", "手动下载（复制链接）", "从本地导入 ZIP", "删除模型")
+        // 说明放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
+        val actions = arrayOf(
+            "一个模型直接朗读中英文，音色统一、不切换。\n目录：${displayPath(ctx, TtsModelStore.dir(ctx, lang).absolutePath)}（本行不可点）",
+            "试听一句（中英混排）",
+            "手动下载（复制链接）",
+            "从本地导入 ZIP",
+            "删除模型",
+        )
         AlertDialog.Builder(ctx)
             .setTitle("Kokoro 中英双语 · 已安装")
-            .setMessage("一个模型直接朗读中英文，音色统一、不切换。\n目录：${displayPath(ctx, TtsModelStore.dir(ctx, lang).absolutePath)}")
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 ->
+                    1 ->
                         TtsController.speakForTest(
                             ctx,
                             "你好，这是离线朗读测试。Hello, this is offline text to speech. 中英混排，音色统一。",
                             lang,
                         )
-                    1 -> showManualDownload(ctx, lang)
-                    2 -> zipLauncher.launch(arrayOf("*/*"))
-                    else -> confirmDelete(ctx, lang)
+                    2 -> showManualDownload(ctx, lang)
+                    3 -> zipLauncher.launch(arrayOf("*/*"))
+                    4 -> confirmDelete(ctx, lang)
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -379,11 +385,13 @@ class TtsSettingsFragment : PaddingPreferenceFragment() {
     /** 手动下载：列出镜像与官方链接，点某项复制。 */
     private fun showManualDownload(ctx: Context, lang: TtsModelStore.Lang) {
         val urls = TtsModelStore.manualDownloadUrls(lang)
+        val labels = listOf("下载后是一个 ZIP，不要解压或改动；再用「从本地导入 ZIP」装进来。（本行不可点）") +
+            urls.map { it.first }
         AlertDialog.Builder(ctx)
             .setTitle("手动下载 · 点一项复制链接")
-            .setMessage("下载后是一个 ZIP，不要解压或改动；再用「从本地导入 ZIP」装进来。")
-            .setItems(urls.map { it.first }.toTypedArray()) { _, which ->
-                copyUrl(ctx, urls[which].second)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) return@setItems
+                copyUrl(ctx, urls[which - 1].second)
                 toast(ctx, "链接已复制")
             }
             .setNegativeButton(android.R.string.cancel, null)

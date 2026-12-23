@@ -27,6 +27,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.ModelCatalog
 import com.osfans.trime.ime.voice.ModelStorageRoots
 import com.osfans.trime.ime.voice.OfflineTranslator
 import com.osfans.trime.ui.common.PaddingPreferenceFragment
@@ -52,18 +53,28 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
     private var translatePreference: SwitchPreferenceCompat? = null
     private var translateDirectionPreference: ListPreference? = null
     private var packsPreference: Preference? = null
+    private var allPacksPreference: Preference? = null
     private var textTranslatePreference: SwitchPreferenceCompat? = null
     private var textTranslateDirectionPreference: ListPreference? = null
     private var dirPreference: Preference? = null
     private var deletePreference: Preference? = null
     private var keepAlivePreference: ListPreference? = null
+    private var sourcePreference: ListPreference? = null
 
     /** 翻译语言包 ZIP 导入前暂存的目标语向（多语向时先选再挑文件）。 */
     private var importPair: LanguagePair? = null
+
+    /** 独立入口「从本地导入模型（ZIP）」直接从 ZIP 文件名自动识别语向，无需先选方向。 */
+    private var autoDetectImport = false
     private val zipLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
             val ctx = context ?: return@registerForActivityResult
+            if (autoDetectImport) {
+                autoDetectImport = false
+                startImportAuto(ctx, uri)
+                return@registerForActivityResult
+            }
             val pair = importPair ?: return@registerForActivityResult
             importPair = null
             startImport(ctx, uri, pair)
@@ -143,6 +154,23 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
 
             addPreference(category(ctx, KEY_CATEGORY_RUNTIME, "运行"))
 
+            // 与语音页同款下载源档位：自动测速（CNB + GitHub 双源）/ 官方 / 三个镜像。
+            addPreference(
+                ListPreference(ctx).apply {
+                    key = KEY_TRANSLATE_SOURCE
+                    title = "下载源"
+                    entries = ModelCatalog.SOURCES.toTypedArray()
+                    entryValues = ModelCatalog.SOURCES.indices.map { it.toString() }.toTypedArray()
+                    isIconSpaceReserved = false
+                    sourcePreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setTranslationDownloadSource(ctx, (newValue as String).toInt())
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
             addPreference(
                 ListPreference(ctx).apply {
                     key = KEY_TRANSLATE_KEEP_ALIVE
@@ -181,6 +209,34 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                 },
             )
 
+            addPreference(
+                Preference(ctx).apply {
+                    key = KEY_TRANSLATE_ALL_PACKS
+                    title = "全部语言包（按需下载 / 管理）"
+                    summary = "列出全部 ${OfflineTranslator.allPairs().size} 个语向包，按状态下载、导入或删除"
+                    isIconSpaceReserved = false
+                    allPacksPreference = this
+                    setOnPreferenceClickListener {
+                        showAllPacks(ctx)
+                        true
+                    }
+                },
+            )
+
+            // 与语音页一致：独立的「手动下载（复制地址）」入口，点开直接列出全部下载地址。
+            addPreference(
+                Preference(ctx).apply {
+                    key = KEY_TRANSLATE_MANUAL_URL
+                    title = "手动下载（复制地址）"
+                    summary = "列出当前方向各语向的整包 ZIP 与官方下载地址，点一项复制链接"
+                    isIconSpaceReserved = false
+                    setOnPreferenceClickListener {
+                        showManualDownload(ctx, OfflineTranslator.pairsFor(activeDirection(ctx)))
+                        true
+                    }
+                },
+            )
+
             // 与语音一致的独立「从本地导入 ZIP」项：先选导入到的语向，再挑文件。
             addPreference(
                 Preference(ctx).apply {
@@ -193,7 +249,8 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                         if (!OfflineTranslator.isAvailable()) {
                             toast(ctx, "当前设备不支持离线翻译")
                         } else {
-                            startImportPick(ctx, OfflineTranslator.pairsFor(activeDirection(ctx)))
+                            autoDetectImport = true
+                            zipLauncher.launch(arrayOf("*/*"))
                         }
                         true
                     }
@@ -244,50 +301,106 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
             LocalVoiceSettings.translateDirection(ctx)
         }
 
-    /** 语言包管理：与语音一致的列表式「下载并安装」入口。 */
+    /** 语言包管理：与语音一致的列表式「下载并安装」入口（当前方向）。 */
     private fun showPacks(ctx: Context) {
+        val direction = activeDirection(ctx)
+        val pairs = OfflineTranslator.pairsFor(direction)
+        val label =
+            if (direction == "auto") "自动（中文 ⇄ 英文）" else OfflineTranslator.chain(direction, true).label
+        val chainNote =
+            when {
+                direction == "auto" -> "按输入语言准备中→英或英→中，二选一即可"
+                pairs.size > 1 -> "两跳中转：必须把 ${pairs.size} 个包全部装齐才能翻译"
+                else -> "单包直连 · 点击下载并安装"
+            }
+        showPackList(
+            ctx,
+            pairs,
+            "下载并安装翻译语言包",
+            "当前方向：$label\n$chainNote",
+            stepped = direction != "auto" && pairs.size > 1,
+        )
+    }
+
+    /** 全部语言包：一次列出所有语向，避免切换方向逐个找。 */
+    private fun showAllPacks(ctx: Context) {
+        showPackList(
+            ctx,
+            OfflineTranslator.allPairs(),
+            "全部语言包 · 共 ${OfflineTranslator.allPairs().size} 个语向",
+            "点击任意语向下载 / 管理 · 英文是其它语种互译的中转枢纽",
+        )
+    }
+
+    private fun showPackList(
+        ctx: Context,
+        pairs: List<LanguagePair>,
+        title: String,
+        header: String,
+        stepped: Boolean = false,
+    ) {
         if (!OfflineTranslator.isAvailable()) {
             AlertDialog.Builder(ctx)
-                .setTitle("下载并安装语言包")
+                .setTitle(title)
                 .setMessage("当前设备不支持离线翻译：需要 Android 9 及以上、64 位 arm64 设备。")
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
             return
         }
-        val direction = activeDirection(ctx)
-        val pairs = OfflineTranslator.pairsFor(direction)
-        val label = OfflineTranslator.chain(direction, true).label
         lifecycleScope.launch(Dispatchers.IO) {
-            val auto = pairs.associateWith { OfflineTranslator.installed(ctx, it) != null }
-            val imported = pairs.associateWith { OfflineTranslator.importedReady(ctx, it) }
+            val app = ctx.applicationContext
+            val states = pairs.map { OfflineTranslator.pairState(app, it) }
             withContext(Dispatchers.Main) {
                 if (!isAdded) return@withContext
+                val stepMarks = listOf("① ", "② ")
                 val rows =
                     buildList {
-                        add(Row.Header("当前方向：$label · 点击下载并安装"))
+                        add(Row.Header(header))
                         pairs.forEachIndexed { idx, pair ->
                             val state =
-                                when {
-                                    auto[pair] == true -> "已就绪 · 点击检查/管理"
-                                    imported[pair] == true -> "已导入（本地 ZIP）· 点击管理"
-                                    else -> "未就绪（约 50 MiB）· 点击下载并安装"
+                                when (states[idx]) {
+                                    OfflineTranslator.PairState.AUTO_READY -> "已就绪 · 点击检查/管理"
+                                    OfflineTranslator.PairState.IMPORTED_READY -> "已导入（本地 ZIP）· 点击管理"
+                                    OfflineTranslator.PairState.MISPLACED -> "磁盘已找到模型（位置不对）· 点此修复"
+                                    OfflineTranslator.PairState.MISSING -> "未就绪（约 30–50 MiB）· 点击下载并安装"
                                 }
-                            add(Row.Option(idx, "${pair.source} → ${pair.target}", state))
+                            val prefix = if (stepped) stepMarks.getOrElse(idx) { "${idx + 1}. " } else ""
+                            add(Row.Option(idx, "$prefix${OfflineTranslator.pairLabel(pair)}", state))
                         }
                     }
                 AlertDialog.Builder(ctx)
-                    .setTitle("下载并安装翻译语言包")
+                    .setTitle(title)
                     .setAdapter(packAdapter(ctx, rows)) { dialog, which ->
                         val row = rows.getOrNull(which) as? Row.Option ?: return@setAdapter
                         dialog.dismiss()
                         val pair = pairs[row.index]
-                        val ready = auto[pair] == true || imported[pair] == true
-                        if (ready) showPackActions(ctx, pairs, pair) else downloadPair(ctx, pair, pairs)
+                        when (states[row.index]) {
+                            OfflineTranslator.PairState.AUTO_READY,
+                            OfflineTranslator.PairState.IMPORTED_READY,
+                            -> showPackActions(ctx, pairs, pair)
+                            OfflineTranslator.PairState.MISPLACED -> repairPair(ctx, pair)
+                            OfflineTranslator.PairState.MISSING -> downloadPair(ctx, pair, pairs)
+                        }
                     }
                     .setPositiveButton(android.R.string.ok, null)
                     .setNeutralButton("从本地导入 ZIP") { _, _ -> startImportPick(ctx, pairs) }
                     .setNegativeButton("手动下载（复制链接）") { _, _ -> showManualDownload(ctx, pairs) }
                     .show()
+            }
+        }
+    }
+
+    /** 磁盘上找到该语向模型但位置不对：搬进规范子目录后刷新状态。 */
+    private fun repairPair(ctx: Context, pair: LanguagePair) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val ok = OfflineTranslator.adoptImported(ctx.applicationContext, pair)
+            withContext(Dispatchers.Main) {
+                toast(
+                    ctx,
+                    if (ok) "已修复 ${pair.source} → ${pair.target} 语言包位置"
+                    else "修复失败，请改用「从本地导入 ZIP」重新导入",
+                )
+                refresh(ctx)
             }
         }
     }
@@ -311,18 +424,21 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
             .show()
     }
 
-    /** 手动下载：列出当前方向各语向的下载链接，点某项复制到剪贴板。 */
+    /** 手动下载：优先整包 ZIP（CNB/GitHub），再列出 Mozilla 拆件链接。 */
     private fun showManualDownload(ctx: Context, pairs: List<LanguagePair>) {
-        val urls = OfflineTranslator.manualDownloadUrls(pairs)
+        val urls = OfflineTranslator.manualPackUrls(pairs) + OfflineTranslator.manualDownloadUrls(pairs)
         if (urls.isEmpty()) {
             toast(ctx, "暂无可复制的下载链接")
             return
         }
+        // 说明文字放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
+        val labels = mutableListOf("前两项是整包 ZIP，下载后直接用「从本地导入 ZIP」；下面的是官方单文件，需自行打包。")
+        urls.forEach { labels += it.first }
         AlertDialog.Builder(ctx)
             .setTitle("手动下载 · 点一项复制链接")
-            .setMessage("下载后请把文件按语向整理成 ZIP，再用「从本地导入 ZIP」装进来。")
-            .setItems(urls.map { it.first }.toTypedArray()) { _, which ->
-                copyUrl(ctx, urls[which].second)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) return@setItems
+                copyUrl(ctx, urls[which - 1].second)
                 toast(ctx, "链接已复制")
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -336,15 +452,41 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
             zipLauncher.launch(arrayOf("*/*"))
             return
         }
+        // 说明文字放进列表第一项（不可点），避免 setMessage + setItems 混用时列表不渲染。
+        val labels = listOf("一个 ZIP 对应一个语向，请选择要导入的方向。") +
+            pairs.map { "${it.source} → ${it.target}" }
         AlertDialog.Builder(ctx)
             .setTitle("导入到哪个语向？")
-            .setMessage("一个 ZIP 对应一个语向，请选择要导入的方向。")
-            .setItems(pairs.map { "${it.source} → ${it.target}" }.toTypedArray()) { _, which ->
-                importPair = pairs[which]
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) return@setItems
+                importPair = pairs[which - 1]
                 zipLauncher.launch(arrayOf("*/*"))
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /** 独立入口：先从 ZIP 文件名识别语向，识别不出再让用户手选。 */
+    private fun startImportAuto(ctx: Context, uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val pair = OfflineTranslator.detectPairFromZip(ctx.applicationContext, uri)
+            if (pair == null) {
+                withContext(Dispatchers.Main) {
+                    toast(ctx, "无法从 ZIP 识别语向，请手动选择")
+                    startImportPick(ctx, OfflineTranslator.pairsFor(activeDirection(ctx)))
+                }
+                return@launch
+            }
+            val ok = OfflineTranslator.importFromZip(ctx.applicationContext, uri, pair)
+            withContext(Dispatchers.Main) {
+                toast(
+                    ctx,
+                    if (ok) "已识别并导入 ${pair.source} → ${pair.target}"
+                    else "导入失败：ZIP 内需含该语向的模型文件（lex/model/vocab）",
+                )
+                refresh(ctx)
+            }
+        }
     }
 
     /** 导入本地 ZIP 为指定语向的翻译模型。 */
@@ -362,18 +504,24 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         }
     }
 
-    /** 下载并安装单个语向包（复用统一进度对话框）。 */
+    /** 下载并安装单个语向包：与语音同款双源策略，进度实时回显。 */
     private fun downloadPair(ctx: Context, pair: LanguagePair, pairs: List<LanguagePair>) {
+        val source = LocalVoiceSettings.translationDownloadSource(ctx)
         lifecycleScope.launch(Dispatchers.IO) {
             val dialog =
                 withContext(Dispatchers.Main) {
                     AlertDialog.Builder(ctx)
                         .setTitle("正在下载语言包")
-                        .setMessage("${pair.source} → ${pair.target}\n每套约 50 MiB，请保持网络连接…")
+                        .setMessage("${pair.source} → ${pair.target}\n正在连接下载源…")
                         .setCancelable(false)
                         .show()
                 }
-            val ok = OfflineTranslator.prepare(ctx, pair) != null
+            val ok =
+                OfflineTranslator.ensurePack(ctx.applicationContext, pair, source) { _, _, note ->
+                    withContext(Dispatchers.Main) {
+                        if (dialog.isShowing) dialog.setMessage("${pair.source} → ${pair.target}\n$note")
+                    }
+                }
             withContext(Dispatchers.Main) {
                 runCatching { dialog.dismiss() }
                 toast(ctx, if (ok) "已安装 ${pair.source} → ${pair.target}" else "下载失败，请检查网络后重试")
@@ -397,24 +545,41 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
     private fun modelDirs(ctx: Context): Pair<File, File> =
         Pair(OfflineTranslator.autoDownloadRoot(ctx), OfflineTranslator.importRoot(ctx))
 
-    /** 显示两条模型目录，点某行复制完整路径。 */
+    /** 显示两条模型目录及其内容（子目录/文件 + 大小），点某行复制完整路径。 */
     private fun showDirDialog(ctx: Context) {
         val (auto, imported) = modelDirs(ctx)
-        val autoSize = dirSize(auto)
-        val importedSize = dirSize(imported)
-        val items =
-            arrayOf(
-                "自动下载目录（${formatSize(autoSize)}）",
-                "本地导入目录（${formatSize(importedSize)}）",
-            )
-        val paths = arrayOf(auto.absolutePath, imported.absolutePath)
+        val items = mutableListOf<String>()
+        val paths = mutableListOf<String>()
+        items += "自动下载目录（${formatSize(dirSize(auto))}）· ${displayPath(ctx, auto.absolutePath)}"
+        paths += auto.absolutePath
+        items += "本地导入目录（${formatSize(dirSize(imported))}）· ${displayPath(ctx, imported.absolutePath)}"
+        paths += imported.absolutePath
+        // 逐条目（子目录 + 散落的文件）列出，让「150MB 但显示未就绪」这类错位情况一目了然。
+        listEntries(auto).forEach { items += "　${it.label}（${formatSize(it.size)}）"; paths += it.dir.absolutePath }
+        listEntries(imported).forEach { items += "　${it.label}（${formatSize(it.size)}）"; paths += it.dir.absolutePath }
+        items.add(0, "翻译语言包默认存到应用私有目录，跟随「数据位置」可放到使用者资料夹。（本行不可点）")
+        paths.add(0, "")
         AlertDialog.Builder(ctx)
             .setTitle("模型存放位置 · 点一项复制路径")
-            .setMessage("翻译语言包默认存到应用私有目录，跟随「数据位置」可放到使用者资料夹。")
-            .setItems(items) { _, which -> copyText(ctx, paths[which]) }
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which == 0) return@setItems
+                copyText(ctx, paths[which])
+            }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
+
+    private data class Entry(val dir: File, val size: Long, val label: String)
+
+    /**
+     * 目录的直属条目（子目录 + 散落文件）及各自大小。
+     * 散落文件必须单列：模型文件直接放在导入根目录（没有 <from>-<to> 子目录）时，
+     * 只有这里能看出来。
+     */
+    private fun listEntries(dir: File): List<Entry> =
+        (dir.listFiles() ?: emptyArray())
+            .map { f -> Entry(f, dirSize(f), if (f.isDirectory) "${f.name}/" else f.name) }
+            .sortedByDescending { it.size }
 
     /** 确认后删除当前方向全部语言包（自动下载 + 本地导入）。 */
     private fun confirmDeleteAll(ctx: Context) {
@@ -610,10 +775,18 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                 if (!OfflineTranslator.isAvailable()) {
                     "当前设备不支持（需 Android 9+ / arm64）"
                 } else {
-                    val n = OfflineTranslator.pairsFor(activeDirection(ctx)).size
-                    "当前方向需要 $n 套语言包 · 点此下载并安装"
+                    val d = activeDirection(ctx)
+                    val n = OfflineTranslator.pairsFor(d).size
+                    val note =
+                        when {
+                            d == "auto" -> "按输入语言二选一"
+                            n > 1 -> "经英文中转，需装齐 $n 套"
+                            else -> "单包直连"
+                        }
+                    "$note · 点此查看各包状态"
                 }
         }
+        allPacksPreference?.isVisible = (translateOn || textOn) && OfflineTranslator.isAvailable()
         dirPreference?.apply {
             isVisible = (translateOn || textOn) && OfflineTranslator.isAvailable()
             val (auto, imported) = modelDirs(ctx)
@@ -627,6 +800,11 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                 if (size == 0L) "当前方向暂无已安装语言包"
                 else "清理当前方向全部语言包 · 已占用 ${formatSize(size)}"
         }
+        sourcePreference?.apply {
+            val index = LocalVoiceSettings.translationDownloadSource(ctx)
+            value = index.toString()
+            summary = "当前：${ModelCatalog.SOURCES[index]}"
+        }
         keepAlivePreference?.apply {
             val minutes = LocalVoiceSettings.translateKeepAliveMinutes(ctx)
             val raw = minutes.toString()
@@ -639,6 +817,48 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                     val idx = KEEP_ALIVE_VALUES.indexOf(v)
                     "当前：${KEEP_ALIVE_LABELS[idx.coerceAtLeast(0)]}"
                 }
+        }
+        refreshDirectionSummaries(ctx)
+    }
+
+    /** 异步补齐方向摘要：写清该方向需要几套包、具体缺哪几套（两跳中转必须装齐两包）。 */
+    private fun refreshDirectionSummaries(ctx: Context) {
+        if (!OfflineTranslator.isAvailable()) return
+        val app = ctx.applicationContext
+        val targets =
+            listOfNotNull(
+                translateDirectionPreference?.let { it to LocalVoiceSettings.translateDirection(ctx) },
+                textTranslateDirectionPreference?.let { it to LocalVoiceSettings.textTranslateDirection(ctx) },
+            )
+        if (targets.isEmpty()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val details =
+                targets.map { (pref, d) ->
+                    val pairs = OfflineTranslator.pairsFor(d)
+                    val states = pairs.map { OfflineTranslator.pairState(app, it) }
+                    val ready = states.count {
+                        it == OfflineTranslator.PairState.AUTO_READY ||
+                            it == OfflineTranslator.PairState.IMPORTED_READY
+                    }
+                    val missing =
+                        pairs
+                            .filterIndexed { i, _ ->
+                                states[i] == OfflineTranslator.PairState.MISSING ||
+                                    states[i] == OfflineTranslator.PairState.MISPLACED
+                            }
+                            .map(OfflineTranslator::pairLabel)
+                    val label =
+                        if (d == "auto") "自动（中文 ⇄ 英文）" else OfflineTranslator.chain(d, true).label
+                    val need = if (d == "auto") "按需二选一" else "需 ${pairs.size} 包"
+                    val state =
+                        if (missing.isEmpty()) "已就绪 $ready/${pairs.size}"
+                        else "缺 ${missing.joinToString("、")}"
+                    pref to "当前：$label · $need · $state"
+                }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                details.forEach { (pref, text) -> pref.summary = text }
+            }
         }
     }
 
@@ -656,12 +876,15 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_TRANSLATE = "lv_translate"
         const val KEY_TRANSLATE_DIRECTION = "lv_translate_direction"
         const val KEY_TRANSLATE_PACKS = "lv_translate_packs"
+        const val KEY_TRANSLATE_ALL_PACKS = "tr_all_packs"
+        const val KEY_TRANSLATE_MANUAL_URL = "tr_manual_url"
         const val KEY_TRANSLATE_IMPORT_ZIP = "lv_translate_import_zip"
         const val KEY_TRANSLATE_DIR = "lv_translate_dir"
         const val KEY_TRANSLATE_DELETE = "lv_translate_delete"
         const val KEY_TEXT_TRANSLATE = "lv_text_translate"
         const val KEY_TEXT_TRANSLATE_DIRECTION = "lv_text_translate_direction"
         const val KEY_TRANSLATE_KEEP_ALIVE = "tr_keep_alive"
+        const val KEY_TRANSLATE_SOURCE = "tr_download_source"
         const val KEEP_ALIVE_CUSTOM = "custom"
         val KEEP_ALIVE_VALUES = arrayOf("-1", "-2", "0", "5", "15", "30", KEEP_ALIVE_CUSTOM)
         val KEEP_ALIVE_LABELS = arrayOf(
