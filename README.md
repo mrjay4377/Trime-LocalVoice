@@ -28,7 +28,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 | 项目 | 说明 |
 | --- | --- |
-| 最新签名 APK | [Releases](https://github.com/mrjay4377/Trime-LocalVoice/releases/latest)（arm64-v8a，debug 重签，可覆盖安装） |
+| 最新签名 APK | [Releases](https://github.com/mrjay4377/Trime-LocalVoice/releases/latest)（v167，arm64-v8a，debug 重签，可覆盖安装；Release 资产含 APK 与配套 `.idsig` 签名文件） |
 | 仓库内直链 | [v167 APK](Trime-LocalVoice-v167-arm64-v8a.apk)（在本仓库根目录，点开后下载，arm64-v8a） |
 | 默认分支 `localvoice` | 完整源码 + 上游历史（约 3100 个提交），始终以此分支为准 |
 | `main` | 早期源码快照 + v21 APK 存档，无上游历史，仅作存档，不要用于合并上游 |
