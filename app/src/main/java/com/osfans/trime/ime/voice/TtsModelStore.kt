@@ -175,8 +175,11 @@ object TtsModelStore {
                 if (!isReady(app, lang)) {
                     if (!zipComplete(zip)) zip.delete()
                     if (!zipComplete(zip)) {
-                        onStage(PHASE_DOWNLOAD, 0, "正在下载 $MODEL_ZIP")
-                        download(zip, isActive, onStage)
+                        if (!StrictOfflineGuard.ensureAllowed(app)) throw StrictOfflineException()
+                        onStage(PHASE_DOWNLOAD, 0, "等待下载队列…")
+                        ModelDownloadQueue.withSlot(app, MODEL_ZIP, MODEL_ZIP_SIZE) {
+                            download(zip, isActive, onStage)
+                        }
                     }
                     active()
                     if (!zipComplete(zip)) throw IOException("朗读模型压缩包不完整，请重试")
@@ -247,6 +250,8 @@ object TtsModelStore {
         var conn: HttpURLConnection? = null
         try {
             val existing = if (zip.isFile) zip.length() else 0L
+            StrictOfflineGuard.assertAttachedAllowed()
+            StrictOfflineGuard.recordRequest()
             conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
@@ -269,6 +274,7 @@ object TtsModelStore {
                     val buf = ByteArray(128 * 1024)
                     while (true) {
                         if (!isActive()) throw CancellationException("朗读模型下载已取消")
+                        ModelDownloadQueue.ensureNotPaused()
                         val n = ins.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)

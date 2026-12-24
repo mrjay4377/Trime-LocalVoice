@@ -15,6 +15,7 @@ package com.osfans.trime.actions.ocr
 import android.content.Context
 import android.net.Uri
 import com.osfans.trime.ime.voice.ModelStorageRoots
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -126,6 +127,7 @@ object OcrModelStore {
             validatedInProcess = true
             return entry
         }
+        if (!StrictOfflineGuard.ensureAllowed(context)) return entry
         val dir = dirFor(context, entry.version)
         if (!dir.isDirectory && !dir.mkdirs()) return entry
         for (spec in SPECS) {
@@ -146,6 +148,7 @@ object OcrModelStore {
     fun ensureCls(context: Context): Boolean {
         val entry = entry(context)
         if (entry.clsReady && sha256(entry.cls) == CLS_SPEC.sha256) return true
+        if (!StrictOfflineGuard.ensureAllowed(context)) return false
         val dir = entry.cls.parentFile ?: return false
         if (!dir.isDirectory && !dir.mkdirs()) return false
         return download(CLS_SPEC, entry.cls)
@@ -194,6 +197,8 @@ object OcrModelStore {
     }
 
     private fun fetch(url: String, spec: Spec, target: File): Boolean {
+        StrictOfflineGuard.assertAttachedAllowed()
+        StrictOfflineGuard.recordRequest()
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 60_000

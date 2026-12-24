@@ -16,6 +16,7 @@ import splitties.bitflags.hasFlag
 import splitties.dimensions.dp
 import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /** 從YAML中加載鍵盤配置，包含多個[按鍵][Key]。  */
 @Suppress("ktlint:standard:property-naming")
@@ -101,16 +102,18 @@ class Keyboard(
     val asciiKeyboard: String? = selfConfig?.asciiKeyboard // 英文鍵盤
 
     val keyboardHeight: Int =
-        resolvePositive(
-            selfConfig?.let {
-                pickLandscape(it.keyboardHeight, it.keyboardHeightLand, context.isLandscapeMode())
-            },
-            pickLandscape(
-                theme.style.keyboardHeight,
-                theme.style.keyboardHeightLand,
-                context.isLandscapeMode(),
-            ),
-        ) { context.dp(it) }
+        (
+            resolvePositive(
+                selfConfig?.let {
+                    pickLandscape(it.keyboardHeight, it.keyboardHeightLand, context.isLandscapeMode())
+                },
+                pickLandscape(
+                    theme.style.keyboardHeight,
+                    theme.style.keyboardHeightLand,
+                    context.isLandscapeMode(),
+                ),
+            ) { context.dp(it) } * KeyboardLayoutState.keySizeScale(context)
+            ).roundToInt()
 
     private val expandKeypressArea: Boolean by AppPrefs.defaultInstance().keyboard.expandKeypressArea
 

@@ -159,6 +159,12 @@ object HandwritingModels {
         }
     }
 
+    /** 与 app 模块共享「严格离线」开关（独立模块不能直接依赖 app 的 LocalVoiceSettings）。 */
+    private fun strictOffline(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences("local_voice", Context.MODE_PRIVATE)
+            .getBoolean("strict_offline", false)
+
     /** IO 线程调用：下载 + SHA-256 校验 + 原子替换。已就绪时直接返回 true。 */
     fun download(context: Context): Boolean {
         migrateLegacy(context)
@@ -167,6 +173,8 @@ object HandwritingModels {
         if (!writable.isDirectory && !writable.mkdirs()) return false
         // 离线优先：打进 APK 的资产模型直接拷出来，不用走网络。
         if (installFromAssets(context, writable)) return true
+        // 严格离线：资产不可用时也不允许走网络，只保留本地 ZIP 导入路径。
+        if (strictOffline(context)) return false
         val modelOk =
             downloadOne(MODEL_URLS, File(writable, MODEL_FILE), MODEL_SIZE, MODEL_SHA256)
         val indexOk =
@@ -182,6 +190,7 @@ object HandwritingModels {
     fun downloadPack(context: Context): Boolean {
         migrateLegacy(context)
         if (isReady(context)) return true
+        if (strictOffline(context)) return false
         val zip = File(context.cacheDir, PACK_ZIP_NAME)
         val ok = downloadOne(packUrls(), zip, PACK_ZIP_SIZE, PACK_ZIP_SHA256)
         if (!ok) {

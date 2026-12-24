@@ -429,11 +429,13 @@ object ModelInstaller {
                     }
                     if (!archiveComplete(zip, variant)) {
                         downloadWithFallback(
+                            context = app,
                             urls = ModelCatalog.candidateUrls(variant, sourceIndex),
                             dest = zip,
                             resumeMeta = resumeMeta,
                             isActive = isActive,
                             onStage = onStage,
+                            requiredBytes = variant.files.sumOf { it.sizeBytes },
                         )
                     }
                     active()
@@ -678,6 +680,8 @@ object ModelInstaller {
             async(Dispatchers.IO) {
                 var conn: HttpURLConnection? = null
                 try {
+                    StrictOfflineGuard.assertAttachedAllowed()
+                    StrictOfflineGuard.recordRequest()
                     conn = URL(url).openConnection() as HttpURLConnection
                     conn.connectTimeout = 8_000
                     conn.readTimeout = 12_000
@@ -720,6 +724,8 @@ object ModelInstaller {
     private fun remoteSize(url: String): Long {
         var conn: HttpURLConnection? = null
         try {
+            StrictOfflineGuard.assertAttachedAllowed()
+            StrictOfflineGuard.recordRequest()
             conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 12_000
             conn.readTimeout = 20_000
@@ -797,6 +803,8 @@ object ModelInstaller {
                 if (from >= total) return@async
                 var conn: HttpURLConnection? = null
                 try {
+                    StrictOfflineGuard.assertAttachedAllowed()
+                    StrictOfflineGuard.recordRequest()
                     conn = URL(url).openConnection() as HttpURLConnection
                     conn.connectTimeout = 15_000
                     conn.readTimeout = 30_000
@@ -812,6 +820,7 @@ object ModelInstaller {
                         conn.inputStream.use { ins ->
                             while (true) {
                                 if (!isActive()) throw CancellationException("下载已取消")
+                                ModelDownloadQueue.ensureNotPaused()
                                 val n = ins.read(buf)
                                 if (n <= 0) break
                                 out.write(buf, 0, n)
@@ -856,33 +865,41 @@ object ModelInstaller {
      * 翻译与手写包也走这里，下载策略与语音完全一致，不再各自维护一套 HTTP 代码。
      */
     suspend fun downloadWithFallback(
+        context: Context,
         urls: List<String>,
         dest: File,
         resumeMeta: File,
         isActive: () -> Boolean,
         onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
+        requiredBytes: Long = 0L,
     ) {
-        if (urls.size > 1) onStage(PHASE_DOWNLOAD, 0, "正在测速选择最快下载源…")
-        val ranked = rankSources(urls, isActive)
-        var last: Throwable? = null
-        ranked.forEachIndexed { index, url ->
-            try {
-                downloadOneMulti(url, dest, resumeMeta, isActive, onStage, "源 ${index + 1}/${ranked.size}")
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Timber.w(t, "voice model download source failed: %s", url)
-                last = t
-                dest.delete()
-                deleteParts(dest)
-                resumeMeta.delete()
-                if (index != ranked.lastIndex) {
-                    onStage(PHASE_DOWNLOAD, 0, "源 ${index + 1} 不可用，正在尝试下一个…")
+        val app = context.applicationContext
+        StrictOfflineGuard.assertAllowed(app)
+        onStage(PHASE_DOWNLOAD, 0, "等待下载队列…")
+        ModelDownloadQueue.withSlot(app, dest.name.substringBefore('.'), requiredBytes) {
+            StrictOfflineGuard.assertAllowed(app)
+            if (urls.size > 1) onStage(PHASE_DOWNLOAD, 0, "正在测速选择最快下载源…")
+            val ranked = rankSources(urls, isActive)
+            var last: Throwable? = null
+            ranked.forEachIndexed { index, url ->
+                try {
+                    downloadOneMulti(url, dest, resumeMeta, isActive, onStage, "源 ${index + 1}/${ranked.size}")
+                    return@withSlot
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "voice model download source failed: %s", url)
+                    last = t
+                    dest.delete()
+                    deleteParts(dest)
+                    resumeMeta.delete()
+                    if (index != ranked.lastIndex) {
+                        onStage(PHASE_DOWNLOAD, 0, "源 ${index + 1} 不可用，正在尝试下一个…")
+                    }
                 }
             }
+            throw IOException("所有下载源均失败：${last?.message ?: "未知错误"}")
         }
-        throw IOException("所有下载源均失败：${last?.message ?: "未知错误"}")
     }
 
     private suspend fun downloadOne(
@@ -901,6 +918,8 @@ object ModelInstaller {
             dest.delete()
             existing = 0L
         }
+        StrictOfflineGuard.assertAttachedAllowed()
+        StrictOfflineGuard.recordRequest()
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             // 连接超时短一些：某个镜像不通时能快速切到下一个源；读取超时仍保留 30 秒，
@@ -935,6 +954,7 @@ object ModelInstaller {
                     val buf = ByteArray(128 * 1024)
                     while (true) {
                         if (!isActive()) throw CancellationException("下载已取消")
+                        ModelDownloadQueue.ensureNotPaused()
                         val n = ins.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)

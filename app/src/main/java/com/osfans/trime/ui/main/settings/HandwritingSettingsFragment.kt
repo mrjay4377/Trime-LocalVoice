@@ -28,6 +28,7 @@ import androidx.preference.SeekBarPreference
 import androidx.preference.SwitchPreferenceCompat
 import com.osfans.trime.handwriting.HandwritingModels
 import com.osfans.trime.handwriting.HandwritingSettings
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import com.osfans.trime.ime.handwriting.HandwritingCodeLookup
 import com.osfans.trime.ime.handwriting.HandwritingStorageBridge
 import com.osfans.trime.ui.common.PaddingPreferenceFragment
@@ -337,6 +338,10 @@ class HandwritingSettingsFragment : PaddingPreferenceFragment() {
 
     private fun downloadModel(usePack: Boolean) {
         val app = requireContext().applicationContext
+        if (usePack && !StrictOfflineGuard.ensureAllowed(app)) {
+            toast("严格离线模式已开启，无法下载模型（可在「离线模型与自检」关闭）")
+            return
+        }
         downloading = true
         toast(if (usePack) "正在下载手写模型整包（约 2.2 MB）…" else "正在从内置资产安装手写模型…")
         lifecycleScope.launch {

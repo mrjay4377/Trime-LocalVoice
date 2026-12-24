@@ -51,6 +51,10 @@ class KeyboardWindow(di: DI) :
     private val popup: PopupDelegate by instance()
     private val enterKeyDisplay: EnterKeyDisplayDelegate by instance()
 
+    init {
+        instanceRef = this
+    }
+
     private val cursorCapsMode: Int
         get() =
             service.currentInputEditorInfo.run {
@@ -71,8 +75,22 @@ class KeyboardWindow(di: DI) :
 
     private lateinit var keyboardView: FrameLayout
 
+    /** 按键大小档位改变后重建当前键盘，让行高立即生效（无需切布局或重启输入法）。 */
+    fun rebuildKeyboardForSize() {
+        val target = currentKeyboardId
+        if (target.isEmpty()) return
+        detachCurrentView()
+        cachedKeyboards.remove(target)
+        attachKeyboard(target)
+    }
+
     companion object : ResidentWindow.Key {
         lateinit var currentKeyboard: Keyboard
+        @Volatile private var instanceRef: KeyboardWindow? = null
+
+        fun requestRebuildForSize() {
+            instanceRef?.rebuildKeyboardForSize()
+        }
     }
 
     override val key: ResidentWindow.Key

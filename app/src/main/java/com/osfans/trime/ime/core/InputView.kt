@@ -32,6 +32,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import com.osfans.trime.R
 import com.osfans.trime.actions.ocr.OcrCard
+import com.osfans.trime.ime.voice.TranslationReviewCard
 import com.osfans.trime.core.CompositionProto
 import com.osfans.trime.core.RimeMessage
 import com.osfans.trime.daemon.RimeSession
@@ -481,10 +482,33 @@ class InputView(
         // 卡片接管后相机面板不再需要：显式切回键盘窗口（OcrWindow 是非 Resident 窗口，
         // 若当前就是它，attachWindow 会 early-return，所以这里用 KeyboardWindow 锚点）。
         runCatching { windowManager.attachWindow(KeyboardWindow) }
+        hideTranslationReview()
         OcrCard.bind(ocrCardHost, service)
         ocrCardHost.visibility = View.VISIBLE
         OcrCard.activate(text)
         requestApplyInsets()
+    }
+
+    /** 语音离线翻译的「原文 / 译文」复核卡，与 OCR 卡共用宿主和触摸区域。 */
+    fun showTranslationReview(
+        original: String,
+        translated: String,
+        directionLabel: String,
+        onCommit: (String?) -> Unit,
+    ) {
+        runCatching { windowManager.attachWindow(KeyboardWindow) }
+        if (OcrCard.isActive) OcrCard.deactivate()
+        ocrCardHost.removeAllViews()
+        TranslationReviewCard.bind(ocrCardHost, service)
+        ocrCardHost.visibility = View.VISIBLE
+        TranslationReviewCard.activate(original, translated, directionLabel, onCommit)
+        requestApplyInsets()
+    }
+
+    fun hideTranslationReview() {
+        TranslationReviewCard.detach()
+        ocrCardHost.removeAllViews()
+        ocrCardHost.visibility = View.GONE
     }
 
     /** 隐藏 OCR 确认卡片（卡片「返回」/「收起」、输入法窗口 detach 都会走到）。 */
@@ -1043,6 +1067,7 @@ class InputView(
         ViewCompat.setOnApplyWindowInsetsListener(this, null)
         // 兜底：避免卡片失焦后一直「接管输出」，导致键盘打不出字。
         runCatching { OcrCard.deactivate() }
+        runCatching { TranslationReviewCard.detach() }
         // cancel the notification job and clear all broadcast receivers,
         // implies that InputView should not be attached again after detached.
         updateWindowViewHeightJob.cancel()

@@ -453,4 +453,30 @@ object LocalVoiceSettings {
     fun setVoiceCorrectionsEnabled(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("voice_corrections_enabled", value).apply()
 
+    // ---- 严格离线 / 译文复核 / 键盘快捷工具条 ----
+
+    /**
+     * 严格离线模式（默认关）：开启后所有模型下载请求在代码层直接拒绝，
+     * 包括语音 / 翻译 / 朗读 / 标点 / 手写 / OCR 全部下载源。
+     * 手动导入本地 ZIP 不受影响，仍可离线安装模型。
+     */
+    fun isStrictOffline(context: Context): Boolean =
+        prefs(context).getBoolean("strict_offline", false)
+
+    fun setStrictOffline(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("strict_offline", value).apply()
+
+    /** 语音识别后开启翻译时先显示「原文 / 译文」对照复核卡，确认后再上屏（默认开）。 */
+    fun isTranslationReviewEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("translate_review", true)
+
+    fun setTranslationReviewEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("translate_review", value).apply()
+
+    /** 键盘工具栏显示「快捷工具」按钮（常用语 / 翻译 / 朗读 / 手写 / OCR / 布局），默认开。 */
+    fun isQuickToolsOn(context: Context): Boolean =
+        prefs(context).getBoolean("quick_tools_on", true)
+
+    fun setQuickToolsOn(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("quick_tools_on", value).apply()
 }

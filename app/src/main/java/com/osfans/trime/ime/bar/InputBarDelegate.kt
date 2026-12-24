@@ -30,6 +30,7 @@ import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.bar.ui.AlwaysUi
 import com.osfans.trime.ime.bar.ui.CandidateUi
+import com.osfans.trime.ime.bar.ui.QuickToolsPanel
 import com.osfans.trime.ime.bar.ui.TabUi
 import com.osfans.trime.ime.bar.ui.VoiceIndicatorUi
 import com.osfans.trime.ime.broadcast.InputBroadcastReceiver
@@ -40,6 +41,8 @@ import com.osfans.trime.ime.handwriting.HandwritingWindow
 import com.osfans.trime.ime.core.TrimeInputMethodService
 import com.osfans.trime.ime.keyboard.CommonKeyboardActionListener
 import com.osfans.trime.ime.keyboard.KeyBehavior
+import com.osfans.trime.ime.keyboard.KeyboardLayoutMode
+import com.osfans.trime.ime.keyboard.KeyboardLayoutState
 import com.osfans.trime.ime.keyboard.KeyboardWindow
 import com.osfans.trime.ime.switches.SwitchOptionWindow
 import com.osfans.trime.ime.voice.LocalVoiceSettings
@@ -47,6 +50,7 @@ import com.osfans.trime.ime.window.BoardWindow
 import com.osfans.trime.ime.window.BoardWindowManager
 import com.osfans.trime.ui.main.ClipEditActivity
 import com.osfans.trime.util.AppUtils
+import com.osfans.trime.util.toast
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -531,19 +535,42 @@ class InputBarDelegate(override val di: DI) :
         when (action) {
             AlwaysUi.AppAction.Translate -> commonKeyboardActionListener.translateSelectedText()
             AlwaysUi.AppAction.Tts -> commonKeyboardActionListener.speakSelectedText()
+            AlwaysUi.AppAction.QuickTools -> showQuickTools()
         }
     }
 
     /**
-     * 按设置页对应开关决定「翻译 / 朗读」动作键是否显示：
-     * 朗读总开关（[LocalVoiceSettings.isTtsEnabled]）、
-     * 选中文本翻译总开关（[LocalVoiceSettings.isTextTranslateEnabled]）。
+     * 键盘内快捷工具条：翻译 / 朗读 / 识字 + 常用语（点一条上屏、× 删除、管理）。
+     *
+     * 识字直接调 [CommonKeyboardActionListener.launchOcrCapture]：主题 `command: ocr` 的
+     * 解析方式（theme.resolveAction("ocr")）对未定义 preset 的名字会当成纯文本上屏，不能用来触发窗口。
+     */
+    private fun showQuickTools() {
+        QuickToolsPanel.show(alwaysUi.quickToolsButton) { action, value ->
+            when (action) {
+                QuickToolsPanel.Action.Translate -> commonKeyboardActionListener.translateSelectedText()
+                QuickToolsPanel.Action.Tts -> commonKeyboardActionListener.speakSelectedText()
+                QuickToolsPanel.Action.Ocr -> commonKeyboardActionListener.launchOcrCapture()
+                QuickToolsPanel.Action.CommitPhrase -> service.commitText(value)
+                QuickToolsPanel.Action.DeletePhrase -> QuickPhraseStore.remove(context, value)
+                QuickToolsPanel.Action.ManagePhrases ->
+                    // 面板收起后再弹；经 service.showDialog 把对话框重挂到 IME 窗口 token，
+                    // 否则 IME 上下文无窗口 token 会 BadTokenException 崩溃。
+                    alwaysUi.quickToolsButton.post {
+                        runCatching { service.showDialog(QuickPhraseStore.buildEditor(context)) }
+                    }
+            }
+        }
+    }
+
+    /**
+     * 按设置页对应开关决定「快捷工具」动作键是否显示：
+     * 快捷工具总开关（[LocalVoiceSettings.isQuickToolsOn]）。
      * 开关关闭时键隐藏；键盘每次进入（[onStartInput]）都会重新同步，设置页改动即时生效。
      */
     private fun refreshAppActionVisibility() {
         alwaysUi.setAppActionVisible(
-            translateVisible = LocalVoiceSettings.isTextTranslateEnabled(context),
-            ttsVisible = LocalVoiceSettings.isTtsEnabled(context),
+            quickToolsVisible = LocalVoiceSettings.isQuickToolsOn(context),
         )
     }
 

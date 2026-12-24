@@ -151,6 +151,22 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
         input
     }
 
+    /**
+     * 拍照识字入口（快捷工具面板「识字」/ 主题 `command: ocr`）。
+     * 拉起全屏拍照页（整个屏幕取景），识别完关页回键盘出确认卡片。
+     * IME 启动 Activity 必须带 NEW_TASK；极少数 ROM 不允许则降级为面板内取景。
+     */
+    fun launchOcrCapture() {
+        val launched =
+            runCatching {
+                service.startActivity(
+                    Intent(service, OcrCaptureActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { Timber.w(it, "ocr: launch full-screen capture failed") }.isSuccess
+        if (!launched) windowManager.attachWindow(OcrWindow(di))
+    }
+
     val listener by lazy {
         object : KeyboardActionListener {
             override fun onPress(keyEventCode: Int) {
@@ -443,19 +459,6 @@ class CommonKeyboardActionListener(override val di: DI) : DIAware {
                 } else {
                     windowManager.attachWindow(KeyboardWindow)
                 }
-            }
-
-            /** 拉起全屏拍照识字页（整个屏幕取景）。输入法 Service 启动 Activity 必须带 NEW_TASK。 */
-            private fun launchOcrCapture() {
-                val launched =
-                    runCatching {
-                        service.startActivity(
-                            Intent(service, OcrCaptureActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }.onFailure { Timber.w(it, "ocr: launch full-screen capture failed") }.isSuccess
-                // 降级：极少数 ROM 不允许从 IME 启动 Activity，退回面板内取景，保证功能可用。
-                if (!launched) windowManager.attachWindow(OcrWindow(di))
             }
 
             private fun handleClipboardWindow(arg: String) {

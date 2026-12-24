@@ -49,6 +49,7 @@ import com.osfans.trime.ime.voice.InstalledModel
 import com.osfans.trime.ime.voice.LocalVoicePackage
 import com.osfans.trime.ime.voice.LocalVoiceSettings
 import com.osfans.trime.ime.voice.ModelCatalog
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import com.osfans.trime.ime.voice.ModelInstaller
 import com.osfans.trime.ime.voice.ModelVariant
 import com.osfans.trime.ime.voice.NeuralPunctuator
@@ -1366,7 +1367,12 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
             .show()
     }
 
-    private fun startInstall(ctx: Context, variant: ModelVariant, onFinished: () -> Unit) =
+    private fun startInstall(ctx: Context, variant: ModelVariant, onFinished: () -> Unit) {
+        if (!StrictOfflineGuard.ensureAllowed(ctx)) {
+            toast(ctx, "严格离线模式已开启，无法下载模型（可在「离线模型与自检」关闭）")
+            onFinished()
+            return
+        }
         runInstall(ctx, ModelInstaller.PHASE_DOWNLOAD, onFinished) { active, onStage ->
             ModelInstaller.install(
                 context = ctx.applicationContext,
@@ -1376,6 +1382,7 @@ class LocalAsrSettingsFragment : PaddingPreferenceFragment() {
                 onStage = onStage,
             )
         }
+    }
 
     private fun startImport(ctx: Context, uri: Uri, displayName: String) =
         runInstall(ctx, ModelInstaller.PHASE_IMPORT) { active, onStage ->

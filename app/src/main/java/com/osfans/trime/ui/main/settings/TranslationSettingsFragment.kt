@@ -27,6 +27,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import com.osfans.trime.ime.voice.ModelCatalog
 import com.osfans.trime.ime.voice.ModelStorageRoots
 import com.osfans.trime.ime.voice.OfflineTranslator
@@ -51,6 +52,7 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
     }
 
     private var translatePreference: SwitchPreferenceCompat? = null
+    private var reviewPreference: SwitchPreferenceCompat? = null
     private var translateDirectionPreference: ListPreference? = null
     private var packsPreference: Preference? = null
     private var allPacksPreference: Preference? = null
@@ -98,6 +100,22 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                     translatePreference = this
                     setOnPreferenceChangeListener { _, newValue ->
                         LocalVoiceSettings.setTranslateEnabled(ctx, newValue as Boolean)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_TRANSLATE_REVIEW
+                    title = "译文复核（原文 / 译文对照）"
+                    summary = "语音翻译后先显示对照卡：可选上屏译文、改上屏原文、朗读或复制 · 中转两跳推荐开启"
+                    isIconSpaceReserved = false
+                    reviewPreference = this
+                    isChecked = LocalVoiceSettings.isTranslationReviewEnabled(ctx)
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setTranslationReviewEnabled(ctx, newValue as Boolean)
                         refresh(ctx)
                         true
                     }
@@ -506,6 +524,10 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
 
     /** 下载并安装单个语向包：与语音同款双源策略，进度实时回显。 */
     private fun downloadPair(ctx: Context, pair: LanguagePair, pairs: List<LanguagePair>) {
+        if (!StrictOfflineGuard.ensureAllowed(ctx)) {
+            toast(ctx, "严格离线模式已开启，无法下载语言包（可在「离线模型与自检」关闭）")
+            return
+        }
         val source = LocalVoiceSettings.translationDownloadSource(ctx)
         lifecycleScope.launch(Dispatchers.IO) {
             val dialog =
@@ -753,6 +775,10 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         val translateOn = LocalVoiceSettings.isTranslateEnabled(ctx)
         val textOn = LocalVoiceSettings.isTextTranslateEnabled(ctx)
         translatePreference?.isChecked = translateOn
+        reviewPreference?.apply {
+            isVisible = translateOn && OfflineTranslator.isAvailable()
+            isChecked = LocalVoiceSettings.isTranslationReviewEnabled(ctx)
+        }
         translateDirectionPreference?.apply {
             isVisible = translateOn
             val d = LocalVoiceSettings.translateDirection(ctx)
@@ -874,6 +900,7 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_CATEGORY_RUNTIME = "tr_category_runtime"
         const val KEY_CATEGORY_PACKS = "tr_category_packs"
         const val KEY_TRANSLATE = "lv_translate"
+        const val KEY_TRANSLATE_REVIEW = "lv_translate_review"
         const val KEY_TRANSLATE_DIRECTION = "lv_translate_direction"
         const val KEY_TRANSLATE_PACKS = "lv_translate_packs"
         const val KEY_TRANSLATE_ALL_PACKS = "tr_all_packs"

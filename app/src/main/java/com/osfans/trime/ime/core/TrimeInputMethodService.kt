@@ -215,6 +215,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onCreate() {
+        com.osfans.trime.ime.voice.StrictOfflineGuard.attach(this)
         rime = RimeDaemon.createSession(javaClass.name)
         lifecycleScope.launch {
             jobs.consumeEach { it.join() }
@@ -980,10 +981,15 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     }
 
     fun commitText(text: String) {
-        // 卡片激活时文字改道进卡片，不发给 App；「上屏」那一刻由 OcrCard 置 bypass 放行。
+        // 卡片激活且**真正可见**时，文字改道进卡片、不发给 App；「上屏」那一刻由 OcrCard 置
+        // bypass 放行。若卡片已不可见却仍是「激活」态（残留），说明状态卡住了，清掉接管并
+        // 正常放行——否则会吞掉所有上屏（打字、常用语、剪贴板、翻译全走这里）。
         if (OcrCard.isActive && !OcrCard.bypass) {
-            OcrCard.append(text)
-            return
+            if (OcrCard.isActuallyVisible) {
+                OcrCard.append(text)
+                return
+            }
+            OcrCard.deactivate()
         }
 
         val ic = currentInputConnection ?: return

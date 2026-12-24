@@ -48,10 +48,11 @@ class AlwaysUi(
         InlineSuggestion,
     }
 
-    /** 工具栏上的应用级动作按钮（翻译 / 朗读）：点击执行动作，显隐由设置页对应开关决定。 */
+    /** 工具栏上的应用级动作按钮（翻译 / 朗读 / 快捷工具）：点击执行动作，显隐由设置页对应开关决定。 */
     enum class AppAction {
         Translate,
         Tts,
+        QuickTools,
     }
 
     var currentState = State.Toolbar
@@ -107,18 +108,11 @@ class AlwaysUi(
             setOnClickListener { KeyboardLayoutState.setMode(ctx, KeyboardLayoutMode.NORMAL) }
         }
 
-    /** 工具栏「翻译」动作键：点击执行选中文本翻译；显示/隐藏由 [setAppActionVisible] 按设置决定。 */
-    private val translateButton =
-        ToolButton(ctx, R.drawable.ic_baseline_translate_24, scope).apply {
-            contentDescription = ctx.getString(R.string.toolbar_translate_toggle)
-            setOnClickListener { onAppAction?.invoke(AppAction.Translate) }
-        }
-
-    /** 工具栏「朗读」动作键：点击朗读选中文本；显示/隐藏由 [setAppActionVisible] 按设置决定。 */
-    private val ttsButton =
-        ToolButton(ctx, R.drawable.ic_baseline_volume_up_24, scope).apply {
-            contentDescription = ctx.getString(R.string.toolbar_tts_toggle)
-            setOnClickListener { onAppAction?.invoke(AppAction.Tts) }
+    /** 工具栏「快捷工具」动作键：弹出常用语 + 翻译/朗读/手写/识字 + 布局切换面板。 */
+    val quickToolsButton =
+        ToolButton(ctx, R.drawable.ic_baseline_tune_24, scope).apply {
+            contentDescription = "快捷工具"
+            setOnClickListener { onAppAction?.invoke(AppAction.QuickTools) }
         }
 
     /** 供外层长按容器做命中排除：只有悬浮且把手可见时才把它交给对方。 */
@@ -168,8 +162,7 @@ class AlwaysUi(
             leftMostButton,
             lParams(leftWidth, leftHeight) {
                 // 普通 / 单手模式下 dragButton 为 GONE，该约束回退到父布局左边；
-                // 普通模式 modeButton 也为 GONE，「翻译 / 朗读」动作键按设置显隐（GONE 不占位），
-                // 候选区始终从 ttsButton 右侧开始，不会因模式切换而漂移。
+                // 普通模式 modeButton 也为 GONE，候选区从 quickToolsButton 右侧开始，不会漂移。
                 after(dragButton)
                 centerVertically()
             },
@@ -182,16 +175,9 @@ class AlwaysUi(
             },
         )
         add(
-            translateButton,
+            quickToolsButton,
             lParams(toggleWidth, toggleHeight) {
                 after(modeButton)
-                centerVertically()
-            },
-        )
-        add(
-            ttsButton,
-            lParams(toggleWidth, toggleHeight) {
-                after(translateButton)
                 centerVertically()
             },
         )
@@ -205,7 +191,7 @@ class AlwaysUi(
         add(
             animator,
             lParams(matchConstraints, matchParent) {
-                after(ttsButton)
+                after(quickToolsButton)
                 before(rightMostButton)
                 endOfParent()
                 centerVertically()
@@ -222,7 +208,7 @@ class AlwaysUi(
      * 工具栏始终完整展开；同步两件与布局模式相关的事：
      * 1) 悬浮模式显示最左的四向箭头拖动手柄；
      * 2) 悬浮 / 单手模式在「更多」按钮之后显示模式状态图标，点击关闭当前模式，普通模式隐藏
-     *    （GONE 后候选区紧贴「翻译 / 朗读」开关右侧，工具栏其余部分不变）。
+     *    （GONE 后候选区紧贴「快捷工具」键右侧，工具栏其余部分不变）。
      */
     private fun syncLayoutMode() {
         val floating = isFloating()
@@ -303,10 +289,9 @@ class AlwaysUi(
         buttonsUi.updateStyle(option, enabled)
     }
 
-    /** 按设置页对应开关决定「翻译 / 朗读」动作键是否显示在工具栏上。 */
-    fun setAppActionVisible(translateVisible: Boolean, ttsVisible: Boolean) {
-        translateButton.visibility = if (translateVisible) View.VISIBLE else View.GONE
-        ttsButton.visibility = if (ttsVisible) View.VISIBLE else View.GONE
+    /** 按设置页对应开关决定「快捷工具」动作键是否显示在工具栏上。 */
+    fun setAppActionVisible(quickToolsVisible: Boolean = true) {
+        quickToolsButton.visibility = if (quickToolsVisible) View.VISIBLE else View.GONE
     }
 
     fun toggleOptions(): Set<String> = buildSet {
@@ -328,8 +313,6 @@ class AlwaysUi(
         leftMostButton.refreshColors()
         dragButton.refreshColors()
         modeButton.refreshColors()
-        translateButton.refreshColors()
-        ttsButton.refreshColors()
         hideKeyboardButton.refreshColors()
         buttonsUi.refreshColors()
         clipboardUi.refreshColors()

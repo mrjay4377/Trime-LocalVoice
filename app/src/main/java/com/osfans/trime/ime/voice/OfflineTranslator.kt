@@ -19,6 +19,7 @@ import io.github.yinvoker.foxlet.LocalModel
 import io.github.yinvoker.foxlet.ModelFiles
 import io.github.yinvoker.foxlet.TextFormat
 import io.github.yinvoker.foxlet.Threading
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -320,10 +321,12 @@ object OfflineTranslator {
         }
 
     /** Foxlet 内置源下载 / 校验语言包；失败返回 null（作为自建 ZIP 失败后的兜底）。 */
-    private suspend fun prepareOfficial(context: Context, pair: LanguagePair): InstalledModel? =
-        runCatching { obtain(context).models.prepare(pair) }
+    private suspend fun prepareOfficial(context: Context, pair: LanguagePair): InstalledModel? {
+        if (!StrictOfflineGuard.ensureAllowed(context)) return null
+        return runCatching { obtain(context).models.prepare(pair) }
             .onFailure { Timber.w(it, "foxlet prepare failed") }
             .getOrNull()
+    }
 
     /** 兼容旧调用：仍走 Foxlet 内置源。设置页已改用 [ensurePack]。 */
     suspend fun prepare(context: Context, pair: LanguagePair): InstalledModel? = prepareOfficial(context, pair)
@@ -371,17 +374,35 @@ object OfflineTranslator {
         withContext(Dispatchers.IO) {
             if (installed(context, pair) != null || importedReady(context, pair)) return@withContext true
             val app = context.applicationContext
+            // 严格离线：下载与内置源回退都必须止步，不能绕过守卫去连 Mozilla CDN。
+            if (!StrictOfflineGuard.ensureAllowed(app)) return@withContext false
             val name = packZipName(pair)
             val zip = File(ModelInstaller.packCacheRoot(app), name)
             val meta = File(zip.path + ".url")
             var ok = false
+            var aborted = false
             runCatching {
-                ModelInstaller.downloadWithFallback(packUrls(pair, sourceIndex), zip, meta, isActive, onStage)
+                ModelInstaller.downloadWithFallback(
+                    context = app,
+                    urls = packUrls(pair, sourceIndex),
+                    dest = zip,
+                    resumeMeta = meta,
+                    isActive = isActive,
+                    onStage = onStage,
+                    requiredBytes = 60L * 1024 * 1024,
+                )
                 onStage(ModelInstaller.PHASE_EXTRACT, 0, "正在解压 $name")
                 ok = installPackZip(app, zip, pair)
-            }.onFailure { Timber.w(it, "translation pack install failed: $name") }
+            }.onFailure {
+                if (it is StrictOfflineException || it is CancellationException) {
+                    aborted = true
+                } else {
+                    Timber.w(it, "translation pack install failed: $name")
+                }
+            }
             zip.delete()
             meta.delete()
+            if (aborted) return@withContext false
             if (ok) {
                 true
             } else {

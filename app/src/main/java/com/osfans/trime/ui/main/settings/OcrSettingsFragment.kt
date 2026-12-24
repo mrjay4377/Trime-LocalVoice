@@ -30,6 +30,7 @@ import com.osfans.trime.actions.ocr.OcrPrefs
 import com.osfans.trime.actions.ocr.OcrRecognizer
 import com.osfans.trime.ime.voice.LocalVoiceSettings
 import com.osfans.trime.ime.voice.ModelStorageRoots
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import com.osfans.trime.ui.common.PaddingPreferenceFragment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -480,6 +481,10 @@ class OcrSettingsFragment : PaddingPreferenceFragment() {
             )
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("开始下载") { _, _ ->
+                if (!StrictOfflineGuard.ensureAllowed(ctx)) {
+                    toast(ctx, "严格离线模式已开启，无法下载模型（可在「离线模型与自检」关闭）")
+                    return@setPositiveButton
+                }
                 if (downloadJob?.isActive == true) {
                     toast(ctx, "正在下载，请稍候")
                     return@setPositiveButton
@@ -543,6 +548,10 @@ class OcrSettingsFragment : PaddingPreferenceFragment() {
 
     /** 一键下载并安装：复用 OcrModelStore.ensureInstalled 的双源 + SHA 校验，实时显示进度。 */
     private fun downloadModel(ctx: Context) {
+        if (!StrictOfflineGuard.ensureAllowed(ctx)) {
+            toast(ctx, "严格离线模式已开启，无法下载模型（可在「离线模型与自检」关闭）")
+            return
+        }
         if (downloadJob?.isActive == true) {
             toast(ctx, "正在下载，请稍候")
             return

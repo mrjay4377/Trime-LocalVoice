@@ -15,11 +15,14 @@ import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.preference.Preference
+import androidx.preference.SwitchPreferenceCompat
 import com.osfans.trime.BuildConfig
 import com.osfans.trime.actions.ocr.OcrModelStore
 import com.osfans.trime.handwriting.HandwritingModels
 import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.ModelDownloadQueue
 import com.osfans.trime.ime.voice.ModelStorageRoots
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import com.osfans.trime.ime.voice.OfflineTranslator
 import com.osfans.trime.ime.voice.PunctuationModels
 import com.osfans.trime.ime.voice.TtsModelStore
@@ -54,6 +57,8 @@ import java.util.Locale
  */
 class ModelHubFragment : PaddingPreferenceFragment() {
     private var selfCheckPreference: Preference? = null
+    private var strictOfflinePreference: SwitchPreferenceCompat? = null
+    private var queuePreference: Preference? = null
     private var usagePreference: Preference? = null
     private var rootPreference: Preference? = null
     private var diagnosticPreference: Preference? = null
@@ -64,9 +69,24 @@ class ModelHubFragment : PaddingPreferenceFragment() {
         rootKey: String?,
     ) {
         val ctx = requireContext()
+        StrictOfflineGuard.attach(ctx)
         preferenceScreen = preferenceManager.createPreferenceScreen(ctx).apply {
             addCategory("离线可用性自检") {
                 isIconSpaceReserved = false
+                strictOfflinePreference = SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_STRICT_OFFLINE
+                    title = "严格离线模式"
+                    summary = "开启后所有模型下载请求在代码层被拒绝，飞行模式可用；本地 ZIP 导入不受影响"
+                    isChecked = LocalVoiceSettings.isStrictOffline(ctx)
+                    isIconSpaceReserved = false
+                    setOnPreferenceChangeListener { _, value ->
+                        LocalVoiceSettings.setStrictOffline(ctx, value == true)
+                        if (value == true) ModelDownloadQueue.clearPending()
+                        ctx.toast(if (value == true) "已开启严格离线，全部下载入口已锁定" else "已关闭严格离线")
+                        refresh(ctx)
+                        true
+                    }
+                }.also(::addPreference)
                 selfCheckPreference = addHubPreference(KEY_SELF_CHECK, "各模块本地就绪状态", "正在检查…") {
                     showSelfCheck(ctx, selfCheckPreference?.summary?.toString() ?: "", lastModuleLines)
                 }
@@ -76,6 +96,9 @@ class ModelHubFragment : PaddingPreferenceFragment() {
             }
             addCategory("模型管理") {
                 isIconSpaceReserved = false
+                queuePreference = addHubPreference(KEY_QUEUE, "下载队列", "当前无下载") {
+                    showQueueActions(ctx)
+                }
                 usagePreference = addHubPreference(KEY_USAGE, "全部模型占用", "正在统计…") {
                     showModelDirectories(ctx, ModelStorageRoots.root())
                 }
@@ -143,6 +166,13 @@ class ModelHubFragment : PaddingPreferenceFragment() {
                 if (!isAdded) return@withContext
                 lastModuleLines = report.moduleLines
                 selfCheckPreference?.summary = report.selfCheckSummary
+                strictOfflinePreference?.summary =
+                    if (LocalVoiceSettings.isStrictOffline(ctx)) {
+                        "已开启 · 飞行模式可用 · 本次会话联网 ${StrictOfflineGuard.sessionRequests()} 次，拦截 ${StrictOfflineGuard.blockedRequests()} 次"
+                    } else {
+                        "关闭 · 仅主动下载模型时联网 · 本次会话联网 ${StrictOfflineGuard.sessionRequests()} 次"
+                    }
+                queuePreference?.summary = ModelDownloadQueue.summary(ctx)
                 usagePreference?.summary = report.usageSummary
                 rootPreference?.summary = displayPath(ctx, report.root.absolutePath)
                 diagnosticPreference?.summary =
@@ -207,13 +237,18 @@ class ModelHubFragment : PaddingPreferenceFragment() {
         val readyModuleCount = modules.count { it.second }
         val moduleLines = modules.map { (name, ok) ->
             "${if (ok) "✓ 就绪" else "✗ 未就绪"}  $name"
-        } + "联网边界：仅主动下载模型时联网，识别/翻译/朗读/OCR/手写全程本地"
+        } + if (StrictOfflineGuard.isEnabled(ctx)) {
+            "严格离线：已开启 · 飞行模式可用 · 本次会话联网 ${StrictOfflineGuard.sessionRequests()} 次（拦截 ${StrictOfflineGuard.blockedRequests()} 次）"
+        } else {
+            "联网边界：仅主动下载模型时联网 · 本次会话联网 ${StrictOfflineGuard.sessionRequests()} 次"
+        }
         val selfCheckSummary =
             buildString {
                 append("本地就绪 ${readyModuleCount}/${modules.size} · ")
                 val pending = modules.filterNot { it.second }.map { it.first }
                 if (pending.isEmpty()) append("全部模块可离线使用")
                 else append("待下载：${pending.joinToString("、")}")
+                append(if (StrictOfflineGuard.isEnabled(ctx)) " · 严格离线已锁定" else " · 飞行模式可用")
             }
         val usageSummary =
             "模型共 ${formatSize(totalBytes)} · 剩余空间 ${formatSize(freeBytes)} / ${formatSize(totalSpace)}"
@@ -222,6 +257,8 @@ class ModelHubFragment : PaddingPreferenceFragment() {
             add("===== Trime 本地语音 诊断报告 =====")
             add(DeviceInfo.get(ctx))
             add("签名证书 SHA-256: ${certSha256(ctx)}")
+            add("严格离线: ${if (StrictOfflineGuard.isEnabled(ctx)) "已开启" else "关闭"} · 会话联网 ${StrictOfflineGuard.sessionRequests()} 次 · 拦截 ${StrictOfflineGuard.blockedRequests()} 次")
+            add("下载队列: ${ModelDownloadQueue.summary(ctx)}")
             add("模型总目录: ${root.absolutePath}")
             add("模型占用: ${formatSize(totalBytes)}；剩余空间: ${formatSize(freeBytes)} / ${formatSize(totalSpace)}")
             add("")
@@ -306,6 +343,33 @@ class ModelHubFragment : PaddingPreferenceFragment() {
             .setTitle("模型来源与许可 · 纯离线说明")
             .setItems(lines.toTypedArray(), null)
             .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    /** 下载队列管理：暂停/继续、重置会话联网计数。 */
+    private fun showQueueActions(ctx: Context) {
+        val items = arrayOf(
+            ModelDownloadQueue.summary(ctx),
+            if (ModelDownloadQueue.isPaused()) "继续下载（保留已下载分片）" else "暂停下载（已下载分片保留）",
+            "重置本次会话联网计数",
+        )
+        AlertDialog.Builder(ctx)
+            .setTitle("模型下载队列")
+            .setItems(items) { _, which ->
+                when (which) {
+                    1 -> {
+                        if (ModelDownloadQueue.isPaused()) ModelDownloadQueue.resume() else ModelDownloadQueue.pause()
+                        ctx.toast(if (ModelDownloadQueue.isPaused()) "已暂停，已下载分片将在下次续传" else "已继续下载")
+                    }
+                    2 -> {
+                        StrictOfflineGuard.resetSession()
+                        ctx.toast("已重置本次会话联网计数")
+                    }
+                    else -> return@setItems
+                }
+                refresh(ctx)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
@@ -446,6 +510,8 @@ class ModelHubFragment : PaddingPreferenceFragment() {
 
     companion object {
         private const val KEY_SELF_CHECK = "hub_self_check"
+        private const val KEY_STRICT_OFFLINE = "hub_strict_offline"
+        private const val KEY_QUEUE = "hub_queue"
         private const val KEY_USAGE = "hub_usage"
         private const val KEY_ROOT = "hub_root"
         private const val KEY_DIAGNOSTIC = "hub_diagnostic"

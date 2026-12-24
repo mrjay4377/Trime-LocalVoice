@@ -363,6 +363,9 @@ class OcrWindow(di: DI) : BoardWindow.BarBoardWindow(di) {
         // 面板接管后卡片就不再是「当前状态」：清掉留底，避免切 App 时旧卡片又冒出来
         runCatching { OcrCard.clearPending() }
             .onFailure { Timber.w(it, "ocr: clear card pending failed") }
+        // 面板接管后卡片不再接管输出：清掉可能残留的 isActive，避免键盘输入被吞
+        runCatching { OcrCard.deactivate() }
+            .onFailure { Timber.w(it, "ocr: deactivate card failed") }
         // 卡片「返回」：保留刚才的取景模式（整段/单字），只把界面同步回来；
         // 其它进入方式（键盘点「拍」、系统重新显示）一律复位成「整段」。
         if (returnToFrame) {

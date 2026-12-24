@@ -43,6 +43,7 @@ object KeyboardLayoutState {
     private const val KEY_FLOAT_WIDTH_LAND = "float_width_percent_land"
     private const val KEY_FLOAT_HEIGHT_LAND = "float_height_percent_land"
     private const val KEY_ONE_HAND_WIDTH = "one_hand_width_percent"
+    private const val KEY_KEY_SIZE = "key_size_percent"
 
     /** 悬浮键盘缩放范围，与咩版设置滑块一致。 */
     const val MIN_SIZE_PERCENT = 40
@@ -93,6 +94,30 @@ object KeyboardLayoutState {
     }
 
     fun mode(): KeyboardLayoutMode = _modeFlow.value
+
+    /**
+     * 按键高度档位（100 / 115 / 130 %），作用于全部布局模式：
+     * 直接放大 Keyboard.keyboardHeight，按键行高随之增高，不是整体缩放变形。
+     */
+    const val MIN_KEY_SIZE_PERCENT = 85
+    const val MAX_KEY_SIZE_PERCENT = 130
+    private const val DEFAULT_KEY_SIZE_PERCENT = 100
+
+    fun keySizePercent(context: Context): Int =
+        prefs(context).getInt(KEY_KEY_SIZE, DEFAULT_KEY_SIZE_PERCENT)
+            .coerceIn(MIN_KEY_SIZE_PERCENT, MAX_KEY_SIZE_PERCENT)
+
+    fun keySizeScale(context: Context): Float = keySizePercent(context) / 100f
+
+    fun setKeySizePercent(
+        context: Context,
+        percent: Int,
+    ) {
+        val value = percent.coerceIn(MIN_KEY_SIZE_PERCENT, MAX_KEY_SIZE_PERCENT)
+        if (value == keySizePercent(context)) return
+        prefs(context).edit().putInt(KEY_KEY_SIZE, value).apply()
+        dispatchLayoutChange()
+    }
 
     fun setMode(
         context: Context,

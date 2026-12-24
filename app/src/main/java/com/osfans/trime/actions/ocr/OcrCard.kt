@@ -68,6 +68,10 @@ object OcrCard {
 
     private var host: ViewGroup? = null
 
+    /** 卡片当前是否真的挂出来（宿主可见）。不可见时即使 [isActive] 残留也不该接管输出。 */
+    val isActuallyVisible: Boolean
+        get() = host?.visibility == View.VISIBLE
+
     private var edit: EditText? = null
 
     /** 「排版」操作行，默认隐藏，点卡片上的「排版」按钮展开/收起。 */
@@ -119,6 +123,16 @@ object OcrCard {
         bypass = false
         host?.visibility = View.GONE
         edit?.setText("")
+    }
+
+    /**
+     * 上屏后解除「接管输出」，但**保留**卡片显示与文本：
+     * 用户仍能看到内容、可再点「上屏」重复发送；但键盘不再被改道进卡片，
+     * 打字恢复正常上屏到 App（修复「上屏后打字不能上屏」）。
+     */
+    fun releaseCapture() {
+        isActive = false
+        bypass = false
     }
 
     fun text(): String = edit?.text?.toString().orEmpty()
@@ -281,6 +295,8 @@ object OcrCard {
         } finally {
             bypass = false
         }
+        // 上屏成功后不再接管输出：卡片保留显示可继续操作，但打字恢复正常上屏到 App
+        releaseCapture()
         toast("已上屏")
     }
 

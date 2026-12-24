@@ -370,14 +370,32 @@ class LocalVoiceController(private val service: TrimeInputMethodService) {
                             val translated = outcome.getOrNull()
                             main.post {
                                 if (current !== session || session.finished) return@post
-                                deliver(
-                                    translated ?: original,
-                                    if (translated == null) {
-                                        "离线翻译未就绪或失败，已按原文上屏 · 请在设置里检查语言包"
+                                if (translated == null) {
+                                    deliver(original, "离线翻译未就绪或失败，已按原文上屏 · 请在设置里检查语言包")
+                                } else if (
+                                    translated != original &&
+                                    LocalVoiceSettings.isTranslationReviewEnabled(service)
+                                ) {
+                                    // 译文复核：两跳中转可能误译，先展示原文/译文对照，由用户确认上屏哪一份。
+                                    dismissNotice()
+                                    val dir = LocalVoiceSettings.translateDirection(service)
+                                    val label = OfflineTranslator.chain(dir, OfflineTranslator.isChinese(original)).label
+                                    val view = service.currentInputView
+                                    if (view == null) {
+                                        deliver(translated, null)
                                     } else {
-                                        null
-                                    },
-                                )
+                                        view.showTranslationReview(original, translated, label) { chosen ->
+                                            if (chosen == null) {
+                                                dismissNotice()
+                                                cleanup(session)
+                                            } else {
+                                                deliver(chosen, null)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    deliver(translated, null)
+                                }
                             }
                         }
                     } else {

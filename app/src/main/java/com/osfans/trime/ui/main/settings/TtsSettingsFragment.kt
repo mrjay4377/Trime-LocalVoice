@@ -32,6 +32,7 @@ import com.osfans.trime.R
 import com.osfans.trime.ime.voice.LocalVoiceSettings
 import com.osfans.trime.ime.voice.ModelStorageRoots
 import com.osfans.trime.ime.voice.OfflineTtsEngine
+import com.osfans.trime.ime.voice.StrictOfflineGuard
 import com.osfans.trime.ime.voice.SystemTtsEngine
 import com.osfans.trime.ime.voice.TtsController
 import com.osfans.trime.ime.voice.TtsModelStore
@@ -399,7 +400,11 @@ class TtsSettingsFragment : PaddingPreferenceFragment() {
     }
 
     /** 下载并安装朗读模型（复用统一进度对话框）。 */
-    private fun startInstall(ctx: Context, lang: TtsModelStore.Lang) =
+    private fun startInstall(ctx: Context, lang: TtsModelStore.Lang) {
+        if (!StrictOfflineGuard.ensureAllowed(ctx)) {
+            toast(ctx, "严格离线模式已开启，无法下载模型（可在「离线模型与自检」关闭）")
+            return
+        }
         runInstall(ctx, "下载${lang.label}模型") { _, onStage ->
             withContext(Dispatchers.IO) {
                 TtsModelStore.install(
@@ -415,6 +420,7 @@ class TtsSettingsFragment : PaddingPreferenceFragment() {
                 TtsModelStore.modelFile(ctx.applicationContext, lang)
             }
         }
+    }
 
     /** 从本地 ZIP 导入朗读模型。 */
     private fun startImport(ctx: Context, uri: Uri) =
