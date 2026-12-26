@@ -5,6 +5,7 @@
 
 package com.osfans.trime.ime.bar
 
+import android.content.Intent
 import android.os.Build
 import android.util.Size
 import android.view.ContextThemeWrapper
@@ -33,6 +34,7 @@ import com.osfans.trime.ime.bar.ui.CandidateUi
 import com.osfans.trime.ime.bar.ui.QuickToolsPanel
 import com.osfans.trime.ime.bar.ui.TabUi
 import com.osfans.trime.ime.bar.ui.VoiceIndicatorUi
+import com.osfans.trime.ime.bar.QuickPhraseEditActivity
 import com.osfans.trime.ime.broadcast.InputBroadcastReceiver
 import com.osfans.trime.ime.candidates.compact.CompactCandidateDelegate
 import com.osfans.trime.ime.candidates.unrolled.window.FlexboxUnrolledCandidateWindow
@@ -551,13 +553,21 @@ class InputBarDelegate(override val di: DI) :
                 QuickToolsPanel.Action.Translate -> commonKeyboardActionListener.translateSelectedText()
                 QuickToolsPanel.Action.Tts -> commonKeyboardActionListener.speakSelectedText()
                 QuickToolsPanel.Action.Ocr -> commonKeyboardActionListener.launchOcrCapture()
+                QuickToolsPanel.Action.AutoTranslate -> service.startAutoTranslateMode()
                 QuickToolsPanel.Action.CommitPhrase -> service.commitText(value)
                 QuickToolsPanel.Action.DeletePhrase -> QuickPhraseStore.remove(context, value)
                 QuickToolsPanel.Action.ManagePhrases ->
-                    // 面板收起后再弹；经 service.showDialog 把对话框重挂到 IME 窗口 token，
-                    // 否则 IME 上下文无窗口 token 会 BadTokenException 崩溃。
+                    // 面板收起后再弹。IME（Service）自己弹的可编辑 Dialog 永远拿不到键盘输入：
+                    // IME 窗口不可获焦，输入连接不会切到对话框（实测 v167 两次都打不进字）。
+                    // 改拉起透明 Activity（同 OcrPermissionActivity 模式），让编辑框在正常
+                    // App 窗口里弹出，EditText 获焦后 IME 会正常重绑到它，键盘才能打字。
                     alwaysUi.quickToolsButton.post {
-                        runCatching { service.showDialog(QuickPhraseStore.buildEditor(context)) }
+                        runCatching {
+                            context.startActivity(
+                                Intent(context, QuickPhraseEditActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
                     }
             }
         }

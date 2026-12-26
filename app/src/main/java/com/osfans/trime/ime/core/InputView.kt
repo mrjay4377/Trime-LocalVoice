@@ -40,6 +40,7 @@ import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.bar.InputBarDelegate
+import com.osfans.trime.ime.bar.ui.AutoTranslateBar
 import com.osfans.trime.ime.broadcast.EnterKeyDisplayDelegate
 import com.osfans.trime.ime.broadcast.InputBroadcastReceiver
 import com.osfans.trime.ime.broadcast.InputBroadcaster
@@ -423,6 +424,12 @@ class InputView(
      */
     private val ocrCardHost by lazy { FrameLayout(context).apply { visibility = View.GONE } }
 
+    /**
+     * 「输入后自动翻译」栏的挂载点：平时 GONE，自动翻译栏激活时才在键盘上方露出来。
+     * 与 OCR 卡共用「键盘上方」这一带，但各自独立宿主，由 show/hide 互斥协调。
+     */
+    private val autoTranslateHost by lazy { FrameLayout(context).apply { visibility = View.GONE } }
+
     private val keyboardSidePadding = theme.style.keyboardPadding
     private val keyboardSidePaddingLandscape = theme.style.keyboardPaddingLand
     private val keyboardBottomPadding = theme.style.keyboardPaddingBottom
@@ -528,6 +535,39 @@ class InputView(
                 loc[1],
                 loc[0] + ocrCardHost.width,
                 loc[1] + ocrCardHost.height,
+            ),
+        )
+    }
+
+    // ---------------------------------------------------------------- 输入后自动翻译栏
+
+    /** 激活翻译栏（原文在栏里输入、译文直接上屏）；与 OCR 卡 / 译文复核卡互斥。 */
+    fun showAutoTranslateBar(initialSource: String = "") {
+        hideTranslationReview()
+        hideOcrCard()
+        AutoTranslateBar.bind(autoTranslateHost, service)
+        autoTranslateHost.visibility = View.VISIBLE
+        AutoTranslateBar.activate(initialSource)
+        requestApplyInsets()
+    }
+
+    /** 收起翻译栏。 */
+    fun hideAutoTranslateBar() {
+        AutoTranslateBar.detach()
+        autoTranslateHost.visibility = View.GONE
+        requestApplyInsets()
+    }
+
+    /** 翻译栏激活时把「键盘 ∪ 翻译栏」并进可触摸区域，否则栏上的点击会穿透到下方 App。 */
+    fun getAutoTranslateTouchRegion(outRegion: Region) {
+        val loc = IntArray(2)
+        autoTranslateHost.getLocationInWindow(loc)
+        outRegion.union(
+            Rect(
+                loc[0],
+                loc[1],
+                loc[0] + autoTranslateHost.width,
+                loc[1] + autoTranslateHost.height,
             ),
         )
     }
@@ -642,6 +682,19 @@ class InputView(
             },
         )
         ocrCardHost.elevation = dp(24).toFloat()
+
+        // 输入后自动翻译栏：与 OCR 卡同处键盘上方，但独立宿主（show/hide 互斥），
+        // 只在翻译栏激活时可见（AutoTranslateBar 把根视图加进宿主）。
+        add(
+            autoTranslateHost,
+            lParams(matchParent, wrapContent) {
+                above(keyboardView)
+                centerHorizontally()
+                startOfParent()
+                endOfParent()
+            },
+        )
+        autoTranslateHost.elevation = dp(24).toFloat()
 
         // 缩放角条与键盘卡片是兄弟节点，用 translation 贴到卡片两个下角。
         val handleSize = dp(FloatingResizeHandleView.BOX_SIZE_DP)

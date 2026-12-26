@@ -58,6 +58,7 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
     private var allPacksPreference: Preference? = null
     private var textTranslatePreference: SwitchPreferenceCompat? = null
     private var textTranslateDirectionPreference: ListPreference? = null
+    private var autoTranslatePreference: SwitchPreferenceCompat? = null
     private var dirPreference: Preference? = null
     private var deletePreference: Preference? = null
     private var keepAlivePreference: ListPreference? = null
@@ -164,6 +165,22 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                     textTranslateDirectionPreference = this
                     setOnPreferenceChangeListener { _, newValue ->
                         LocalVoiceSettings.setTextTranslateDirection(ctx, newValue as String)
+                        refresh(ctx)
+                        true
+                    }
+                },
+            )
+
+            addPreference(
+                SwitchPreferenceCompat(ctx).apply {
+                    key = KEY_AUTO_TRANSLATE
+                    title = "输入后自动翻译（仿搜狗）"
+                    summary = "打开后在键盘上方的翻译栏里输入原文，译文实时直接上屏到目标输入框 · 方向用上面的「文本翻译方向」"
+                    isIconSpaceReserved = false
+                    isChecked = LocalVoiceSettings.isAutoTranslateEnabled(ctx)
+                    autoTranslatePreference = this
+                    setOnPreferenceChangeListener { _, newValue ->
+                        LocalVoiceSettings.setAutoTranslateEnabled(ctx, newValue as Boolean)
                         refresh(ctx)
                         true
                     }
@@ -311,9 +328,11 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         context?.let(::refresh)
     }
 
-    /** 当前活动的翻译方向：文本翻译开关开启时按文本方向，否则按语音方向。 */
+    /** 当前活动的翻译方向：文本翻译 / 输入后自动翻译开启时按文本方向，否则按语音方向。 */
     private fun activeDirection(ctx: Context): String =
-        if (LocalVoiceSettings.isTextTranslateEnabled(ctx)) {
+        if (LocalVoiceSettings.isTextTranslateEnabled(ctx) ||
+            LocalVoiceSettings.isAutoTranslateEnabled(ctx)
+        ) {
             LocalVoiceSettings.textTranslateDirection(ctx)
         } else {
             LocalVoiceSettings.translateDirection(ctx)
@@ -774,6 +793,7 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         if (!isAdded) return
         val translateOn = LocalVoiceSettings.isTranslateEnabled(ctx)
         val textOn = LocalVoiceSettings.isTextTranslateEnabled(ctx)
+        val autoOn = LocalVoiceSettings.isAutoTranslateEnabled(ctx)
         translatePreference?.isChecked = translateOn
         reviewPreference?.apply {
             isVisible = translateOn && OfflineTranslator.isAvailable()
@@ -790,13 +810,17 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
             isChecked = textOn
         }
         textTranslateDirectionPreference?.apply {
-            isVisible = textOn && OfflineTranslator.isAvailable()
+            isVisible = (textOn || autoOn) && OfflineTranslator.isAvailable()
             val d = LocalVoiceSettings.textTranslateDirection(ctx)
             value = d
             summary = "当前：${OfflineTranslator.DIRECTION_LABELS[OfflineTranslator.DIRECTION_VALUES.indexOf(d).coerceAtLeast(0)]}"
         }
+        autoTranslatePreference?.apply {
+            isVisible = OfflineTranslator.isAvailable()
+            isChecked = autoOn
+        }
         packsPreference?.apply {
-            isVisible = translateOn || textOn
+            isVisible = translateOn || textOn || autoOn
             summary =
                 if (!OfflineTranslator.isAvailable()) {
                     "当前设备不支持（需 Android 9+ / arm64）"
@@ -812,14 +836,14 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
                     "$note · 点此查看各包状态"
                 }
         }
-        allPacksPreference?.isVisible = (translateOn || textOn) && OfflineTranslator.isAvailable()
+        allPacksPreference?.isVisible = (translateOn || textOn || autoOn) && OfflineTranslator.isAvailable()
         dirPreference?.apply {
-            isVisible = (translateOn || textOn) && OfflineTranslator.isAvailable()
+            isVisible = (translateOn || textOn || autoOn) && OfflineTranslator.isAvailable()
             val (auto, imported) = modelDirs(ctx)
             summary = "自动下载 ${displayPath(ctx, auto.absolutePath)} · 导入 ${displayPath(ctx, imported.absolutePath)}"
         }
         deletePreference?.apply {
-            isVisible = (translateOn || textOn) && OfflineTranslator.isAvailable()
+            isVisible = (translateOn || textOn || autoOn) && OfflineTranslator.isAvailable()
             val (auto, imported) = modelDirs(ctx)
             val size = dirSize(auto) + dirSize(imported)
             summary =
@@ -910,6 +934,7 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
         const val KEY_TRANSLATE_DELETE = "lv_translate_delete"
         const val KEY_TEXT_TRANSLATE = "lv_text_translate"
         const val KEY_TEXT_TRANSLATE_DIRECTION = "lv_text_translate_direction"
+        const val KEY_AUTO_TRANSLATE = "lv_auto_translate"
         const val KEY_TRANSLATE_KEEP_ALIVE = "tr_keep_alive"
         const val KEY_TRANSLATE_SOURCE = "tr_download_source"
         const val KEEP_ALIVE_CUSTOM = "custom"

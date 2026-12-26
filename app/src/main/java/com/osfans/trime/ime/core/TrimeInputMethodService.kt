@@ -39,6 +39,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
@@ -59,11 +60,13 @@ import com.osfans.trime.data.prefs.PreferenceDelegateProvider
 import com.osfans.trime.data.theme.ColorManager
 import com.osfans.trime.data.theme.ThemeManager
 import com.osfans.trime.data.theme.ThemeScope
+import com.osfans.trime.ime.bar.ui.AutoTranslateBar
 import com.osfans.trime.ime.composition.CandidatesView
 import com.osfans.trime.ime.keyboard.InputFeedbackManager
 import com.osfans.trime.ime.keyboard.KeyboardLayoutMode
 import com.osfans.trime.ime.keyboard.KeyboardLayoutState
 import com.osfans.trime.ime.voice.LocalVoiceSettings
+import com.osfans.trime.ime.voice.OfflineTranslator
 import com.osfans.trime.ime.voice.VoiceLifecycle
 import com.osfans.trime.receiver.RimeIntentReceiver
 import com.osfans.trime.util.any
@@ -71,6 +74,7 @@ import com.osfans.trime.util.findSectionFrom
 import com.osfans.trime.util.forceShowSelf
 import com.osfans.trime.util.monitorCursorAnchor
 import com.osfans.trime.util.styledFloat
+import com.osfans.trime.util.toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -278,6 +282,15 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
                             return
                         }
                     }
+                    // 翻译栏激活时退格键改删翻译栏里的原文并刷新译文，不去改 App 里已上屏的译文；
+                    // 正在拼拼音（composingText 非空）时仍交由 Rime 正常删编码。
+                    if (AutoTranslateBar.isActive && composingText.isEmpty() &&
+                        (it.value.value == RimeKeyMapping.RimeKey_BackSpace ||
+                            it.value.keyCode == KeyEvent.KEYCODE_DEL) &&
+                        AutoTranslateBar.backspace()
+                    ) {
+                        return
+                    }
                     if (it.isVirtual) {
                         when (it.value.value) {
                             RimeKeyMapping.RimeKey_Return ->
@@ -355,6 +368,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     }
 
     private fun replaceInputView(scope: ThemeScope): InputView {
+        // 旧输入视图即将被替换：先 detach 翻译栏，避免 isActive / service 跨视图残留。
+        AutoTranslateBar.detach()
         val newInputView = InputView(this, rime, scope)
         setInputView(newInputView)
         inputDeviceManager.setInputView(newInputView)
@@ -381,6 +396,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         replaceInputView(scope)
         replaceCandidateView(scope)
         inputView?.updateEnterKeyLabel(currentInputEditorInfo)
+        // 切主题 / 重建视图时若翻译开关仍开，恢复翻译栏。
+        if (inputView?.isShown == true) restoreAutoTranslateBarIfEnabled()
     }
 
     override fun onDestroy() {
@@ -584,8 +601,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
             outInsets.apply {
                 contentTopInsets = inputViewLocation[1]
                 visibleTopInsets = inputViewLocation[1]
-                // 卡片激活时把「键盘 ∪ 卡片」并进可触摸区域，否则卡片上方的点击会穿透到 App。
-                if (OcrCard.isActive) {
+                // 卡片/翻译栏激活时把「键盘 ∪ 卡片/翻译栏」并进可触摸区域，否则上方的点击会穿透到 App。
+                if (OcrCard.isActive || AutoTranslateBar.isActive) {
                     touchableInsets = Insets.TOUCHABLE_INSETS_REGION
                     touchableRegion.set(
                         Rect(
@@ -596,6 +613,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
                         ),
                     )
                     iv?.getOcrCardTouchRegion(touchableRegion)
+                    iv?.getAutoTranslateTouchRegion(touchableRegion)
                 } else {
                     touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
                 }
@@ -719,6 +737,21 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
                     ?: Timber.w("ocr: showOcrCard skipped, inputView null")
             }
         }
+        // 退出键盘不会关掉翻译开关；重开键盘时自动恢复翻译栏 1 处输入框，
+        // 避免「栏没了但开关还开、打字被拦截却不进栏」的状态脱节。
+        if (useVirtualKeyboard) restoreAutoTranslateBarIfEnabled()
+    }
+
+    /** 翻译开关仍开时恢复翻译栏；post 到 OCR 卡片处理之后，保证与 OCR 卡互斥。 */
+    private fun restoreAutoTranslateBarIfEnabled() {
+        if (!LocalVoiceSettings.isAutoTranslateEnabled(this)) return
+        decorView.post {
+            if (LocalVoiceSettings.isAutoTranslateEnabled(this) &&
+                !AutoTranslateBar.isActive && !OcrCard.isActive
+            ) {
+                inputView?.showAutoTranslateBar("")
+            }
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -726,6 +759,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         VoiceLifecycle.onKeyboardHidden(this)
         decorLocationUpdated = false
         inputView?.dismissCandidateActionMenu()
+        inputView?.hideAutoTranslateBar()
         candidatesView?.dismissCandidateActionMenu()
         inputDeviceManager.onFinishInputView()
         currentInputConnection?.apply {
@@ -936,7 +970,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
                     false
                 } else if (prefix.isEmpty()) {
                     // 普通模式（或稳定化被禁用）：commitText 会替换整句 composing。
-                    commitText(text)
+                    // 语音结果自带「语音输入后翻译」选项，不再触发「输入后自动翻译」。
+                    commitText(text, autoTranslate = false)
                     true
                 } else {
                     // 稳定前缀模式：前缀已是实体文字，只把 composing 尾部换成最终尾部并收尾，
@@ -980,7 +1015,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         attempt(3)
     }
 
-    fun commitText(text: String) {
+    fun commitText(text: String, autoTranslate: Boolean = true) {
         // 卡片激活且**真正可见**时，文字改道进卡片、不发给 App；「上屏」那一刻由 OcrCard 置
         // bypass 放行。若卡片已不可见却仍是「激活」态（残留），说明状态卡住了，清掉接管并
         // 正常放行——否则会吞掉所有上屏（打字、常用语、剪贴板、翻译全走这里）。
@@ -993,6 +1028,30 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         }
 
         val ic = currentInputConnection ?: return
+
+        // 翻译模式（仿搜狗）：键盘上屏的原文不进目标输入框，而是进翻译栏；
+        // 译文由 AutoTranslateBar 实时直接写入目标输入框。自动开关刚打开时，
+        // 由第一个含中/英文字的上屏触发进入翻译栏。
+        if (autoTranslate && !OcrCard.isActive &&
+            (AutoTranslateBar.isActive ||
+                (LocalVoiceSettings.isAutoTranslateEnabled(this) && hasTranslatableLetters(text)))
+        ) {
+            // 开关仍开但翻译栏尚未恢复（退出键盘时 detach 清空过 service/视图）：
+            // 先重新绑定并弹出翻译栏；若仍无法就绪，绝不吞字，落到下面正常上屏。
+            if (!AutoTranslateBar.isActive) {
+                inputView?.showAutoTranslateBar("")
+            }
+            if (AutoTranslateBar.isActive) {
+                // 组合编码显示在翻译栏 1 处，不在目标输入框 2 处产生 composing / 上屏原文。
+                composingText = ""
+                lastCommittedText = text
+                voiceComposingActive = false
+                voiceCommittedPrefix = ""
+                voiceAnchorStart = -1
+                AutoTranslateBar.onSourceCommitted(text)
+                return
+            }
+        }
 
         // when composing text equals commit content, finish composing text as-is
         if (composingText.isNotEmpty() && composingText == text) {
@@ -1007,6 +1066,36 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         voiceCommittedPrefix = ""
         voiceAnchorStart = -1
         InputFeedbackManager.textCommitSpeak(text)
+    }
+
+    // ---------------------------------------------------------------- 输入后自动翻译
+
+    private fun hasTranslatableLetters(text: String): Boolean {
+        if (text.isBlank() || text.length > 500) return false
+        return text.any {
+            it in '\u4e00'..'\u9fff' || it in '\u3400'..'\u4dbf' ||
+                it in 'a'..'z' || it in 'A'..'Z'
+        }
+    }
+
+    /** 快捷工具「输入翻译」手动入口：打开翻译栏，之后在栏里打字即实时翻译上屏。 */
+    fun startAutoTranslateMode() {
+        if (!OfflineTranslator.isAvailable()) {
+            toast("当前设备不支持离线翻译（需 Android 9+ / arm64）", Toast.LENGTH_SHORT)
+            return
+        }
+        val view = inputView
+        if (view == null) {
+            toast("输入视图未就绪", Toast.LENGTH_SHORT)
+            return
+        }
+        if (AutoTranslateBar.isActive) {
+            toast("已在翻译栏，请直接输入", Toast.LENGTH_SHORT)
+            return
+        }
+        LocalVoiceSettings.setAutoTranslateEnabled(this, true)
+        view.showAutoTranslateBar("")
+        toast("请在翻译栏输入，译文将直接上屏", Toast.LENGTH_SHORT)
     }
 
     /**
@@ -1334,6 +1423,12 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     }
 
     internal fun updateComposingText(text: String) {
+        // 翻译栏激活时，拼音 / 五笔编码显示在翻译栏 1 处，目标输入框 2 处只保留译文。
+        if (AutoTranslateBar.isActive) {
+            AutoTranslateBar.onComposingText(text)
+            composingText = text
+            return
+        }
         val ic = currentInputConnection ?: return
         ic.beginBatchEdit()
         if (composingText.isNotEmpty() || text.isNotEmpty()) {

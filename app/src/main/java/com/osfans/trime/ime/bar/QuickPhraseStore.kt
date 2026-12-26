@@ -6,6 +6,7 @@ package com.osfans.trime.ime.bar
 
 import android.app.AlertDialog
 import android.content.Context
+import android.text.InputType
 import android.widget.EditText
 
 object QuickPhraseStore {
@@ -81,16 +82,26 @@ object QuickPhraseStore {
                 setPadding(32, 24, 32, 16)
                 minLines = 6
                 maxLines = 12
+                // 明确声明可触摸获焦 + 多行，键盘才能把光标打进这里
+                isFocusable = true
+                isFocusableInTouchMode = true
+                inputType =
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             }
-        return AlertDialog.Builder(context)
-            .setTitle("常用语管理")
-            .setView(edit)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val lines = edit.text?.toString().orEmpty().split("\n")
-                save(context, lines)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .setNeutralButton("恢复默认") { _, _ -> resetDefaults(context) }
-            .create()
+        val dialog =
+            AlertDialog.Builder(context)
+                .setTitle("常用语管理")
+                .setView(edit)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val lines = edit.text?.toString().orEmpty().split("\n")
+                    save(context, lines)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton("恢复默认") { _, _ -> resetDefaults(context) }
+                .create()
+        // 对话框弹出后立刻把焦点给输入框：否则焦点落在标题/按钮上，
+        // 用户只能在设置页用键盘加，键盘上打开时打不进去。
+        dialog.setOnShowListener { edit.requestFocus() }
+        return dialog
     }
 }

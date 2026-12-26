@@ -313,6 +313,7 @@ class AlwaysUi(
         leftMostButton.refreshColors()
         dragButton.refreshColors()
         modeButton.refreshColors()
+        quickToolsButton.refreshColors()
         hideKeyboardButton.refreshColors()
         buttonsUi.refreshColors()
         clipboardUi.refreshColors()

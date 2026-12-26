@@ -333,6 +333,18 @@ object LocalVoiceSettings {
             .apply()
 
     /**
+     * 「输入后自动翻译」（仿搜狗输入法）总开关：打开后键盘上屏的原文进翻译栏，
+     * 离线译文实时直接上屏到目标输入框；可切方向、退格改原文，点「确定」/「✕」结束。
+     * 默认关闭；关闭时仍可通过快捷工具里的「输入翻译」手动调出。
+     * 方向复用 [textTranslateDirection]。
+     */
+    fun isAutoTranslateEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("auto_translate_enabled", false)
+
+    fun setAutoTranslateEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("auto_translate_enabled", value).apply()
+
+    /**
      * 翻译模型驻留策略，档位语义与语音 [keepAliveMinutes] 完全一致：
      * -1 常驻内存；-2 跟随键盘（键盘弹出预热 / 收起后延迟卸载）；0 用完即卸；>0 空闲 N 分钟后卸载。
      * 默认跟随键盘：翻译一次后不重复加载语言包，键盘收起后释放，避免长期占用几十 MB。

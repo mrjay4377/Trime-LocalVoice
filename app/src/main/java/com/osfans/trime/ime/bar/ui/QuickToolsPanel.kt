@@ -26,6 +26,8 @@ object QuickToolsPanel {
         Translate,
         Tts,
         Ocr,
+        /** 输入后自动翻译：调出翻译栏翻译最近上屏的那段（不依赖自动触发开关）。 */
+        AutoTranslate,
         /** 常用语：点一条上屏。 */
         CommitPhrase,
         /** 常用语：删除一条。 */
@@ -55,6 +57,8 @@ object QuickToolsPanel {
         fun color(key: String, fallback: Int): Int =
             runCatching { ColorManager.getColor(key) }.getOrDefault(fallback)
 
+        fun maybeColor(key: String): Int? = runCatching { ColorManager.getColor(key) }.getOrNull()
+
         // 面板背景跟随键盘主题背景：keyboard_background → keyboard_back_color → back_color，
         // 与 InputView 的 themedKeyboardBackground 同一回退链。
         val windowBg =
@@ -62,8 +66,12 @@ object QuickToolsPanel {
                 "keyboard_background",
                 color("keyboard_back_color", color("back_color", 0xFF202420.toInt())),
             )
-        val keyBg = color("key_back_color", 0xFF2B302B.toInt())
-        val keyText = color("key_text_color", 0xFFF2F0E8.toInt())
+        // 常用语条目跟随面板主题：许多主题未定义 key_back_color / key_text_color，
+        // 直接取会落回深色 fallback（白天主题下变成黑底白字）。用候选文字色与面板底色
+        // 派生条目底色，浅色主题自然变浅、夜间主题保持深灰。
+        val keyText = maybeColor("candidate_text_color") ?: maybeColor("key_text_color")
+            ?: readableOn(windowBg, 0xFF5A676E.toInt())
+        val keyBg = blend(windowBg, keyText, 0.06f)
         val accent = color("hilited_key_back_color", 0xFF6FAE8F.toInt())
         val onAccent = readableOn(accent, keyText)
         // 所有文字按「所在底色」挑可读前景：白天（浅底）自动转深色，夜间保持浅色，
@@ -184,6 +192,12 @@ object QuickToolsPanel {
                 actionButton("管理常用语", Action.ManagePhrases, textSizeSp = 11f),
             ).apply { setPadding(0, dp(6), 0, 0) },
         )
+        // 第二行：「输入翻译」= 仿搜狗「输入后自动翻译」栏的手动入口，不依赖自动触发开关。
+        content.addView(
+            row(
+                actionButton("输入翻译", Action.AutoTranslate, textSizeSp = 12f, marginStartDp = 0),
+            ).apply { setPadding(0, dp(4), 0, 0) },
+        )
 
         val panelWidth = dp(280)
         val maxHeight = (ctx.resources.displayMetrics.heightPixels * 0.55).roundToInt()
@@ -217,6 +231,19 @@ object QuickToolsPanel {
         val y = (loc[1] - panelHeight - dp(4)).coerceAtLeast(0)
         runCatching { window.showAtLocation(anchor.rootView, Gravity.TOP or Gravity.START, x, y) }
             .onFailure { popup = null }
+    }
+
+    private fun blend(
+        bg: Int,
+        fg: Int,
+        ratio: Float,
+    ): Int {
+        fun ch(shift: Int): Int {
+            val b = (bg shr shift) and 0xff
+            val f = (fg shr shift) and 0xff
+            return (b + (f - b) * ratio).toInt().coerceIn(0, 255)
+        }
+        return (0xff shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
     }
 
     private fun readableOn(

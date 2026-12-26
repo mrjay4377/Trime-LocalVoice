@@ -159,6 +159,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- 键盘「管理常用语」的透明宿主 Activity：IME 自己弹的可编辑 Dialog 拿不到键盘
+        输入（IME 窗口不可获焦），改从这个正常 App 窗口里弹，EditText 获焦后 IME 才重绑。 -->
+        <activity
+            android:name=".ime.bar.QuickPhraseEditActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Using an activity alias to disable/enable the app icon in the launcher -->
         <activity-alias
             android:name="com.osfans.trime.MainLauncherAlias"
