@@ -174,7 +174,7 @@ class TranslationSettingsFragment : PaddingPreferenceFragment() {
             addPreference(
                 SwitchPreferenceCompat(ctx).apply {
                     key = KEY_AUTO_TRANSLATE
-                    title = "输入后自动翻译（仿搜狗）"
+                    title = "输入法后自动翻译"
                     summary = "打开后在键盘上方的翻译栏里输入原文，译文实时直接上屏到目标输入框 · 方向用上面的「文本翻译方向」"
                     isIconSpaceReserved = false
                     isChecked = LocalVoiceSettings.isAutoTranslateEnabled(ctx)

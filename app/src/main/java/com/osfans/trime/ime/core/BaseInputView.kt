@@ -24,6 +24,7 @@ import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.ThemeManager
 import com.osfans.trime.data.theme.ThemePrefs
 import com.osfans.trime.data.theme.ThemeScope
+import com.osfans.trime.ime.candidates.rerank.ContextCandidateReranker
 import com.osfans.trime.ime.keyboard.InputFeedbackManager
 import com.osfans.trime.ime.voice.TtsController
 import kotlinx.coroutines.Job
@@ -88,6 +89,7 @@ abstract class BaseInputView(
                         isEnabled = false
                     }
                     menu.add(R.string.forget_this_word).setOnMenuItemClickListener {
+                        ContextCandidateReranker.demote(text)
                         rime.runIfReady { deleteCandidate(idx, global) }
                         true
                     }

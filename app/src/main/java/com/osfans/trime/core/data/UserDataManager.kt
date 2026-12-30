@@ -41,10 +41,13 @@ object UserDataManager {
 
     private const val HASH_BUFFER_SIZE = 32 * 1024
 
-    private const val DEFAULT_CUSTOM_FILE_NAME = "default.custom.yaml"
+    const val DEFAULT_CUSTOM_FILE_NAME = "default.custom.yaml"
 
     /** 本地语音模型目录，只放在应用私有目录，不参与使用者资料夹的双向镜像。 */
     private const val VOICE_DIR_NAME = "voice"
+
+    /** 语法模型目录（.gram 文件），只放在应用私有目录，不镜像。 */
+    private const val GRAMMAR_DIR_NAME = "grammar"
 
     /** librime 编译产物目录（词典 .table.bin / .prism.bin），属本机缓存，不镜像。 */
     private const val BUILD_DIR_NAME = "build"
@@ -519,13 +522,19 @@ object UserDataManager {
         if (!root.exists()) return emptyMap()
         return root
             .walkTopDown()
-            .onEnter { dir -> dir == root || (dir.name != VOICE_DIR_NAME && dir.name != BUILD_DIR_NAME) }
+            .onEnter { dir ->
+                dir == root ||
+                    dir.name != VOICE_DIR_NAME &&
+                    dir.name != GRAMMAR_DIR_NAME &&
+                    dir.name != BUILD_DIR_NAME
+            }
             .filter { it != root }
             .associateBy { it.toRelativeString(root) }
     }
 
     private fun isMirrorIgnoredPath(path: String): Boolean =
         path == VOICE_DIR_NAME || path.startsWith("$VOICE_DIR_NAME/") ||
+            path == GRAMMAR_DIR_NAME || path.startsWith("$GRAMMAR_DIR_NAME/") ||
             path == BUILD_DIR_NAME || path.startsWith("$BUILD_DIR_NAME/")
 
     private fun isUnchanged(

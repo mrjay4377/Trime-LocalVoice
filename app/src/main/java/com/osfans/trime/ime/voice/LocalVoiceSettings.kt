@@ -345,6 +345,27 @@ object LocalVoiceSettings {
         prefs(context).edit().putBoolean("auto_translate_enabled", value).apply()
 
     /**
+     * 「上下文候选优化」（借鉴 wanwen CandidateReranker）：基于本机上屏词对与近期惯性，
+     * 对候选栏前 12 项做轻量重排（无模型兜底，含长按降权常驻）。默认关闭，
+     * 不改变原有 Rime 候选顺序与空格盲打习惯。
+     */
+    fun isContextCandidateRerankEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("context_candidate_rerank", false)
+
+    fun setContextCandidateRerankEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("context_candidate_rerank", value).apply()
+
+    /**
+     * 「语法模型」（librime-octagram）：基于词级语法模型优化候选顺序。
+     * 默认关闭，需手动下载并启用。
+     */
+    fun isGrammarModelEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("grammar_model_enabled", false)
+
+    fun setGrammarModelEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("grammar_model_enabled", value).apply()
+
+    /**
      * 翻译模型驻留策略，档位语义与语音 [keepAliveMinutes] 完全一致：
      * -1 常驻内存；-2 跟随键盘（键盘弹出预热 / 收起后延迟卸载）；0 用完即卸；>0 空闲 N 分钟后卸载。
      * 默认跟随键盘：翻译一次后不重复加载语言包，键盘收起后释放，避免长期占用几十 MB。

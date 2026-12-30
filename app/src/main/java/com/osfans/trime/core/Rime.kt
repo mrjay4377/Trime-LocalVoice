@@ -11,6 +11,7 @@ import com.osfans.trime.core.data.DataManager
 import com.osfans.trime.core.data.UserDataManager
 import com.osfans.trime.data.opencc.OpenCCDictManager
 import com.osfans.trime.data.prefs.AppPrefs
+import com.osfans.trime.ime.candidates.rerank.ContextCandidateReranker
 import com.osfans.trime.ime.core.InlinePreeditMode
 import com.osfans.trime.util.DeployNotification
 import com.osfans.trime.util.appContext
@@ -227,11 +228,11 @@ class Rime :
     }
 
     override suspend fun selectCandidate(idx: Int, global: Boolean): Boolean = withRimeContext {
-        selectRimeCandidate(idx, global).also { emitResponse() }
+        selectRimeCandidate(ContextCandidateReranker.mapIndex(idx), global).also { emitResponse() }
     }
 
     override suspend fun deleteCandidate(idx: Int, global: Boolean): Boolean = withRimeContext {
-        deleteRimeCandidate(idx, global).also { emitResponse() }
+        deleteRimeCandidate(ContextCandidateReranker.mapIndex(idx), global).also { emitResponse() }
     }
 
     override suspend fun changeCandidatePage(backward: Boolean): Boolean = withRimeContext {
@@ -320,6 +321,13 @@ class Rime :
 
     private fun processKeyInner(value: Int, modifiers: Int, isVirtual: Boolean): Boolean {
         lastAsciiTipsText = asciiTipsText(getRimeStatus())
+        // 上下文候选重排改变第 1 位时，空格改选显示第 1 位，避免「显示 A、空格出 B」。
+        // 0x20 = Rime XK_space；仅无修饰键时拦截，不影响 Ctrl+Space 等快捷键。
+        if (value == 0x20 && modifiers == 0 && ContextCandidateReranker.shouldInterceptSpace()) {
+            selectRimeCandidate(ContextCandidateReranker.mapIndex(0), false)
+            emitResponse()
+            return true
+        }
         val handled = processRimeKey(value, modifiers)
         emitResponse()
         if (!handled) {
@@ -348,13 +356,14 @@ class Rime :
             showAsciiSwitchTips(response.status)
         }
         when (val candidates = response.candidates) {
-            is Candidates.Paged -> handleRimeMessage(7, arrayOf(candidates))
+            is Candidates.Paged -> handleRimeMessage(7, arrayOf(ContextCandidateReranker.apply(candidates)))
             is Candidates.Bulk -> handleRimeMessage(9, arrayOf(candidates))
         }
         handleRimeMessage(8, arrayOf(response.status))
     }
 
     private fun handlePreedit(composition: CompositionProto) {
+        ContextCandidateReranker.onPreedit(composition.preedit)
         val mode = if (isNullInputType) {
             InlinePreeditMode.DISABLE
         } else {

@@ -61,6 +61,7 @@ import com.osfans.trime.data.theme.ColorManager
 import com.osfans.trime.data.theme.ThemeManager
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.bar.ui.AutoTranslateBar
+import com.osfans.trime.ime.candidates.rerank.ContextCandidateReranker
 import com.osfans.trime.ime.composition.CandidatesView
 import com.osfans.trime.ime.keyboard.InputFeedbackManager
 import com.osfans.trime.ime.keyboard.KeyboardLayoutMode
@@ -249,6 +250,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
             }
         }
         InputFeedbackManager.init(this)
+        ContextCandidateReranker.attach(this)
         registerReceiver()
         super.onCreate()
         Timber.d("onCreate")
@@ -403,6 +405,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     override fun onDestroy() {
         VoiceLifecycle.onDestroy()
         InputFeedbackManager.destroy()
+        ContextCandidateReranker.destroy()
         inputView = null
         recreateInputViewPrefs.forEach {
             it.unregisterOnChangeListener(recreateInputViewListener)
@@ -1066,6 +1069,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         voiceCommittedPrefix = ""
         voiceAnchorStart = -1
         InputFeedbackManager.textCommitSpeak(text)
+        ContextCandidateReranker.onCommitted(text)
     }
 
     // ---------------------------------------------------------------- 输入后自动翻译
