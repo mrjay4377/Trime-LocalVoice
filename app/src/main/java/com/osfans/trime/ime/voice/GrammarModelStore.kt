@@ -2,28 +2,23 @@
  * 语法模型（librime-octagram）管理：zh-hans-t-essay-bgw-compact.gram
  * 词级紧凑模型（40.9 MiB，LGPL-3.0），提供上下文候选重排能力。
  *
- * 模型不随 APK 分发：首次使用前下载一次，之后全程离线。装在应用私有 filesDir/models/grammar/，
- * 通过 default.custom.yaml 补丁挂载到 librime 配置。
+ * 模型不随 APK 分发：首次使用前下载一次，之后全程离线。
  *
- * 模型规格取自 lotem/rime-octagram-data 仓库：
- *   zh-hans-t-essay-bgw-compact.gram（40.9 MiB，LGPL-3.0）
- *   grammar.yaml（配置模板，定义 grammar/language / contextual_suggestions）
+ * 关键约束（octagram 解析链路，改动前务必理解）：
+ * - librime-octagram 通过 CreateResourceResolver(kGramDbType) 解析模型路径，
+ *   ResolvePath(language) = user_data_dir / "<language>.gram"。
+ *   => .gram 必须放在 **user_data_dir 根目录**，且文件名 == grammar/language。
+ * - default.custom.yaml 通过 `__include: grammar:/hans` 引入 grammar.yaml 的 hans 节；
+ *   grammar.yaml 同样须位于 user_data_dir 根（config resource resolver root）。
+ * - grammar.yaml 的 grammar.language 必须与模型文件名一致（compact 词级紧凑版）。
  *
- * wanwen 使用方式：
- *   patch:
- *     __include: grammar:/hans
- *
- * 本分支启用方式：
- *   - 下载并安装 .gram 文件到 userDataDir/models/grammar/
- *   - 在 CandidatesSettingsFragment 添加「语法模型」开关
- *   - 安装后自动写入 default.custom.yaml：
- *     patch:
- *       __include: grammar:/hans
- *   - 触发 rime.deploy() 增量部署
+ * 模型规格取自 lotem/rime-octagram-data release tag 20260712：
+ *   zh-hans-t-essay-bgw-compact.gram（40,925,228 B，裸 .gram 文件，非 ZIP）
  */
 package com.osfans.trime.ime.voice
 
 import android.content.Context
+import com.osfans.trime.core.data.UserDataManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,32 +35,49 @@ object GrammarModelStore {
     /** 模型文件名（词级紧凑版）。 */
     const val MODEL_GRAM = "zh-hans-t-essay-bgw-compact.gram"
 
-    /** 模型大小（字节）。 */
+    /** 模型大小（字节，来自 release 资产实际大小）。 */
     const val MODEL_SIZE = 40_925_228L
 
-    /** SHA-256 校验值（来自 lotem/rime-octagram-data）。 */
-    const val MODEL_SHA = "b0d5d7c1e8f9a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6"
+    /** SHA-256 校验值（来自 lotem/rime-octagram-data release tag 20260712）。 */
+    const val MODEL_SHA = "d3cb2438c1fdcd6a855dd6ca8f5c1060a29273c6b64c2c2c69af67cd71b6aa7e"
 
-    /** 下载源：多源镜像，国内优先 gh-proxy。 */
+    /** grammar.yaml（`__include: grammar:/hans` 的加载目标，置于 user_data_dir 根）。 */
+    const val GRAMMAR_YAML = "grammar.yaml"
+
+    /**
+     * grammar.yaml 内容（定制版）。`hans` 节引用词级紧凑模型，
+     * grammar.language 必须与模型文件名一致（octagram 按 "<language>.gram" 查找）。
+     */
+    private val GRAMMAR_YAML_CONTENT = """
+        # Rime 语法模型配置（Trime-LocalVoice 定制版）
+        # librime-octagram 按 grammar/language 查找 "<language>.gram"（resource resolver
+        # root = user_data_dir），因此 language 必须与模型文件名一致（词级紧凑版）。
+        hans:
+          grammar:
+            language: zh-hans-t-essay-bgw-compact
+          translator/contextual_suggestions: true
+          translator/max_homophones: 7
+          translator/max_homographs: 7
+    """.trimIndent() + "\n"
+
+    /** 下载源：多源镜像，国内优先 gh-proxy。release tag 为 20260712（仓库仅此一个 release）。 */
     private val DOWNLOAD_BASES = listOf(
-        "https://gh-proxy.com/https://github.com/lotem/rime-octagram-data/releases/download/grammar-models/",
-        "https://github.com/lotem/rime-octagram-data/releases/download/grammar-models/",
+        "https://gh-proxy.com/https://github.com/lotem/rime-octagram-data/releases/download/20260712/",
+        "https://github.com/lotem/rime-octagram-data/releases/download/20260712/",
     )
 
-    /** 模型根目录（跟随统一模型目录 `userDataDir/models/grammar/`）。 */
+    /**
+     * 模型根目录：**user_data_dir 根**（不是 models/ 子目录）。
+     * octagram 的 resource resolver root 固定为 user_data_dir，按 "<language>.gram"
+     * 直接查找，子目录里放文件不会被找到。
+     */
     @JvmStatic
-    fun dir(context: Context): File {
-        val root = ModelStorageRoots.resolve(context, "grammar") {
-            ModelStorageRoots.root().apply { mkdirs() }
-        }
-        return root
-    }
+    fun dir(context: Context): File = UserDataManager.userDataDir
 
     /** 模型就绪：.gram 文件存在且大小正确。 */
     @JvmStatic
     fun isReady(context: Context): Boolean {
-        val d = dir(context)
-        val model = File(d, MODEL_GRAM)
+        val model = File(dir(context), MODEL_GRAM)
         return model.isFile && model.length() == MODEL_SIZE
     }
 
@@ -73,7 +85,30 @@ object GrammarModelStore {
     @JvmStatic
     fun modelFile(context: Context): File = File(dir(context), MODEL_GRAM)
 
-    /** 从本地 ZIP 导入（SAF Uri）。模型 ZIP 顶层只有一个 .gram 文件，直接覆盖。 */
+    /** 确保 grammar.yaml 存在于 user_data_dir 根（内容不符时覆盖写）。 */
+    @JvmStatic
+    fun ensureGrammarYaml(context: Context): Boolean {
+        val app = context.applicationContext
+        return runCatching {
+            val f = File(dir(app), GRAMMAR_YAML)
+            if (f.exists() && f.readText() == GRAMMAR_YAML_CONTENT) {
+                true
+            } else {
+                f.writeText(GRAMMAR_YAML_CONTENT)
+                true
+            }
+        }.getOrElse {
+            Timber.w(it, "grammar: write grammar.yaml failed")
+            false
+        }
+    }
+
+    /**
+     * 从本地导入（SAF Uri）。兼容两种来源：
+     *  - 裸 .gram 文件（release 资产本来的形态）
+     *  - 含单个 .gram 的 ZIP（旧版打包）
+     * 直接覆盖已安装模型。
+     */
     @JvmStatic
     fun importFromZip(context: Context, source: android.net.Uri): Boolean {
         val app = context.applicationContext
@@ -86,27 +121,33 @@ object GrammarModelStore {
             tmp.deleteRecursively()
             check(tmp.mkdirs()) { "无法创建解压目录" }
 
-            // ZIP 顶层只有一个 .gram 文件，直接解压到临时目录
-            ZipInputStream(zip.inputStream().buffered()).use { zis ->
-                var entry = zis.nextEntry ?: throw IOException("ZIP 为空")
-                if (entry.isDirectory) throw IOException("ZIP 根目录应为文件，而非目录：${entry.name}")
-                val gramFile = File(tmp, MODEL_GRAM)
-                FileOutputStream(gramFile).use { fos ->
-                    val buf = ByteArray(128 * 1024)
-                    while (true) {
-                        val n = zis.read(buf)
-                        if (n <= 0) break
-                        fos.write(buf, 0, n)
+            if (isZipArchive(zip)) {
+                // ZIP 顶层只有一个 .gram 文件，直接解压到临时目录
+                ZipInputStream(zip.inputStream().buffered()).use { zis ->
+                    var entry = zis.nextEntry ?: throw IOException("ZIP 为空")
+                    if (entry.isDirectory) throw IOException("ZIP 根目录应为文件，而非目录：${entry.name}")
+                    val gramFile = File(tmp, MODEL_GRAM)
+                    FileOutputStream(gramFile).use { fos ->
+                        val buf = ByteArray(128 * 1024)
+                        while (true) {
+                            val n = zis.read(buf)
+                            if (n <= 0) break
+                            fos.write(buf, 0, n)
+                        }
                     }
                 }
+            } else {
+                // 裸 .gram 文件
+                zip.copyTo(File(tmp, MODEL_GRAM), overwrite = true)
             }
 
-            // 原子发布：清空旧目录 → 复制新文件
+            // 原子发布：只覆盖目标模型文件
             publish(app, tmp)
-            Timber.i("grammar: grammar model imported from local zip")
+            ensureGrammarYaml(app)
+            Timber.i("grammar: grammar model imported from local file")
             true
         } catch (error: Throwable) {
-            Timber.w(error, "grammar: import grammar model zip failed")
+            Timber.w(error, "grammar: import grammar model failed")
             false
         } finally {
             zip.delete()
@@ -114,7 +155,8 @@ object GrammarModelStore {
         }
     }
 
-    /** 下载 → 解压 → 校验 → 原子发布。多源回退 + Range 断点续传 + SHA-256 校验。 */
+    /** 下载 → 校验 → 原子发布。多源回退 + Range 断点续传 + SHA-256 校验。
+     *  release 资产是裸 .gram 文件（非 ZIP），下载完成后直接作为模型发布。 */
     @JvmStatic
     suspend fun install(
         context: Context,
@@ -122,9 +164,7 @@ object GrammarModelStore {
         onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
     ): File {
         val app = context.applicationContext
-        val dest = dir(app)
-        val zip = File(app.cacheDir, MODEL_GRAM)
-        val tmp = File(dest.parentFile, ".grammar_model_installing")
+        val dl = File(app.cacheDir, MODEL_GRAM)
 
         fun active() {
             if (!isActive()) throw CancellationException("语法模型安装已取消")
@@ -134,41 +174,41 @@ object GrammarModelStore {
             try {
                 active()
                 if (!isReady(app)) {
-                    if (!zipComplete(zip)) zip.delete()
-                    if (!zipComplete(zip)) {
+                    if (!gramComplete(dl)) dl.delete()
+                    if (!gramComplete(dl)) {
                         if (!StrictOfflineGuard.ensureAllowed(app)) throw StrictOfflineException()
                         onStage("下载语法模型", 0, "等待下载队列…")
                         ModelDownloadQueue.withSlot(app, MODEL_GRAM, MODEL_SIZE) {
-                            download(zip, isActive, onStage)
+                            download(dl, isActive, onStage)
                         }
                     }
                     active()
-                    if (!zipComplete(zip)) throw IOException("语法模型压缩包不完整，请重试")
+                    if (!gramComplete(dl)) throw IOException("语法模型文件不完整，请重试")
 
-                    onStage("解压语法模型", 0, "正在解压")
-                    tmp.deleteRecursively()
-                    check(tmp.mkdirs()) { "无法创建解压目录" }
-                    extractRequired(zip, tmp)
-
-                    onStage("校验语法模型", 0, "正在校验")
-                    publish(app, tmp)
+                    onStage("安装语法模型", 100, "正在安装")
+                    publish(app, dl)
+                    check(ensureGrammarYaml(app)) { "无法写入 grammar.yaml" }
                 }
                 onStage("完成", 100, "语法模型已就绪")
-                zip.delete()
                 modelFile(app)
             } finally {
-                tmp.deleteRecursively()
+                dl.delete()
             }
         }
     }
 
-    /** 删除模型（设置页清空重装）。 */
+    /** 删除模型与 grammar.yaml（不删除 user_data_dir 根目录）。 */
     @JvmStatic
     suspend fun uninstall(context: Context): Boolean =
         withContext(Dispatchers.IO) {
             runCatching {
                 val d = dir(context)
-                !d.exists() || d.deleteRecursively()
+                var ok = true
+                for (name in listOf(MODEL_GRAM, GRAMMAR_YAML)) {
+                    val f = File(d, name)
+                    if (f.exists()) ok = f.delete() && ok
+                }
+                ok
             }.getOrDefault(false)
         }
 
@@ -179,72 +219,42 @@ object GrammarModelStore {
         "中文词级语法模型 · GitHub 官方" to DOWNLOAD_BASES[1] + MODEL_GRAM,
     )
 
-    /** 压缩包是否完整：大小吻合且含 .gram 文件。 */
-    private fun zipComplete(zip: File): Boolean {
-        if (!zip.isFile || zip.length() != MODEL_SIZE) return false
+    /** 模型文件是否完整：大小吻合即可（SHA-256 已在 download 里校验）。 */
+    private fun gramComplete(file: File): Boolean =
+        file.isFile && file.length() == MODEL_SIZE
+
+    /** 是否 ZIP 归档（魔数 PK\x03\x04）。 */
+    private fun isZipArchive(file: File): Boolean {
+        if (!file.isFile || file.length() < 4) return false
         return runCatching {
-            ZipInputStream(zip.inputStream().buffered()).use { zis ->
-                var found = false
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (!entry.isDirectory && entry.name.substringAfterLast('/') == MODEL_GRAM) {
-                        found = true
-                        break
-                    }
-                }
-                found
+            file.inputStream().use { ins ->
+                val head = ByteArray(4)
+                ins.read(head) == 4 &&
+                    head[0] == 'P'.code.toByte() &&
+                    head[1] == 'K'.code.toByte() &&
+                    head[2] == 3.toByte() &&
+                    head[3] == 4.toByte()
             }
         }.getOrDefault(false)
     }
 
-    /** 解压：顶层 .gram 文件拍平。防路径穿越。 */
-    private fun extractRequired(zip: File, destDir: File) {
-        val destRoot = destDir.canonicalPath
-        ZipInputStream(zip.inputStream().buffered()).use { zis ->
-            val buf = ByteArray(128 * 1024)
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                if (entry.isDirectory) continue
-                val base = entry.name.substringAfterLast('/')
-                if (base != MODEL_GRAM) continue
-                if (!entry.name.startsWith("$MODEL_GRAM")) {
-                    throw IOException("ZIP 条目路径非法：${entry.name}")
-                }
-                val target = File(destDir, base)
-                if (!target.canonicalPath.startsWith(destRoot + File.separator)) {
-                    throw IOException("ZIP 条目路径非法：${entry.name}")
-                }
-                target.parentFile?.mkdirs()
-                FileOutputStream(target).use { fos ->
-                    while (true) {
-                        val n = zis.read(buf)
-                        if (n <= 0) break
-                        fos.write(buf, 0, n)
-                    }
-                }
-            }
-        }
-    }
-
-    /** 原子发布：清空旧目录 → 复制新文件。 */
+    /** 原子发布：只覆盖 <user_data_dir>/MODEL_GRAM，不删目录（避免误删 rime 数据）。 */
     private fun publish(app: Context, from: File) {
-        val dest = dir(app)
-        dest.deleteRecursively()
-        check(dest.mkdirs()) { "无法创建语法模型目录" }
-        File(from, MODEL_GRAM).copyTo(File(dest, MODEL_GRAM), overwrite = true)
+        val dest = File(dir(app), MODEL_GRAM)
+        from.copyTo(dest, overwrite = true)
     }
 
     /** 下载与校验。 */
     private suspend fun download(
-        zip: File,
+        file: File,
         isActive: () -> Boolean,
         onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
     ) {
         var lastError: Throwable? = null
         for (base in DOWNLOAD_BASES) {
             try {
-                downloadFrom(base + MODEL_GRAM, zip, isActive, onStage)
-                if (!sha256(zip).equals(MODEL_SHA, ignoreCase = true)) {
+                downloadFrom(base + MODEL_GRAM, file, isActive, onStage)
+                if (!sha256(file).equals(MODEL_SHA, ignoreCase = true)) {
                     throw IOException("SHA-256 校验失败")
                 }
                 return
@@ -253,7 +263,7 @@ object GrammarModelStore {
             } catch (t: Throwable) {
                 Timber.w(t, "grammar: download from $base failed")
                 lastError = t
-                zip.delete()
+                file.delete()
             }
         }
         throw IOException("语法模型下载失败：${lastError?.message ?: "未知错误"}")
@@ -261,13 +271,13 @@ object GrammarModelStore {
 
     private suspend fun downloadFrom(
         url: String,
-        zip: File,
+        file: File,
         isActive: () -> Boolean,
         onStage: suspend (phase: String, percent: Int, note: String) -> Unit,
     ) {
         var conn: HttpURLConnection? = null
         try {
-            val existing = if (zip.isFile) zip.length() else 0L
+            val existing = if (file.isFile) file.length() else 0L
             StrictOfflineGuard.assertAttachedAllowed()
             StrictOfflineGuard.recordRequest()
             conn = URL(url).openConnection() as HttpURLConnection
@@ -284,11 +294,11 @@ object GrammarModelStore {
                 throw IOException("HTTP $code")
             }
             val append = code == HttpURLConnection.HTTP_PARTIAL && existing > 0L
-            if (!append) zip.delete()
+            if (!append) file.delete()
             var done = if (append) existing else 0L
             var lastPercent = -1
             conn.inputStream.use { ins ->
-                FileOutputStream(zip, append).use { out ->
+                FileOutputStream(file, append).use { out ->
                     val buf = ByteArray(128 * 1024)
                     while (true) {
                         if (!isActive()) throw CancellationException("语法模型下载已取消")

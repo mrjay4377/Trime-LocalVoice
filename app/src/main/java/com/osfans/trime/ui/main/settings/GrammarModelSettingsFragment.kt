@@ -59,6 +59,12 @@ class GrammarModelSettingsFragment : PaddingPreferenceFragment() {
                                 ctx.toast("语法模型未安装，请先下载或导入")
                                 return@setOnPreferenceChangeListener false
                             }
+                            // 确保 grammar.yaml 存在（default.custom.yaml 的
+                            // `__include: grammar:/hans` 依赖它，缺失则 include 失败）
+                            if (!GrammarModelStore.ensureGrammarYaml(ctx)) {
+                                ctx.toast("启用失败：无法写入 grammar.yaml")
+                                return@setOnPreferenceChangeListener false
+                            }
                             // 写入 default.custom.yaml 补丁
                             if (writeGrammarPatch(ctx, true)) {
                                 triggerRedeploy(ctx, "已启用")

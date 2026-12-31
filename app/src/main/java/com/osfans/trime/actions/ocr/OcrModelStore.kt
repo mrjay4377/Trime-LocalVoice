@@ -7,7 +7,7 @@
 // 目录：`<模型根目录>/ocr/ppocr-v6/`。模型根目录跟随语音「模型存放用户目录」策略
 // （开启且已授权「所有文件访问」时为使用者资料夹，否则应用私有 filesDir），
 // 与 OCR / 标点 / 翻译 / 朗读模型一致。模型不打包进 APK（省约 31MB），
-// 首次使用时从 CNB / GitHub 双源下载，之后一直用磁盘上的副本 ——
+// 首次使用时从 ModelScope / HF 镜像双源下载，之后一直用磁盘上的副本 ——
 // onnxruntime 直接从文件加载，省一份内存。
 // 模型来自 PaddleOCR（Apache-2.0），本仓仅做转发托管，NOTICE 见 assets/ocr/PP-OCR-NOTICE.txt。
 package com.osfans.trime.actions.ocr
@@ -38,23 +38,23 @@ object OcrModelStore {
     /** 文本行方向分类模型（PP-OCR mobile v2 cls，0/90/180/270），可选，约 0.56MB。 */
     const val CLS_FILE = "ch_ppocr_mobile_v2.0_cls_infer.onnx"
 
-    /** HF 镜像基址（国内直连，RapidAI 官方 PP-OCRv6 ONNX 镜像）。 */
-    private const val HF_MIRROR_BASE =
-        "https://hf-mirror.com/neavo/PP-OCRv6-ONNX/resolve/f8d7df21b3cde6d331224b5728d7dffb8058b8d1"
+    /** 主源：ModelScope RapidAI/RapidOCR v3.9.2 官方模型库（国内直连，与原 neavo 镜像逐字节一致）。 */
+    private const val MODELSCOPE_BASE =
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv6"
 
-    /** jsdelivr 兜底基址（GitHub 内容 CDN，国内可达）。 */
-    private const val JSDELIVR_BASE =
-        "https://cdn.jsdelivr.net/gh/neavo/PP-OCRv6-ONNX@f8d7df21b3cde6d331224b5728d7dffb8058b8d1"
+    /** 备源：HF 镜像的 RapidOCR 3.9.2 模型副本（SHA 与 ModelScope 一致）。 */
+    private const val HF_MIRROR_BASE =
+        "https://hf-mirror.com/haotruong-hitlab/pp-ocrv6-small-onnx/resolve/38790089c2e81a6e9acc30a61c74e1488c6e3c91"
 
     /** 字典来自 PaddleOCR 官方仓库（jsdelivr 镜像）。 */
     private const val DICT_URL =
         "https://cdn.jsdelivr.net/gh/PaddlePaddle/PaddleOCR@main/ppocr/utils/dict/ppocrv6_dict.txt"
 
-    /** cls 方向模型来自 xberg-io 镜像（HF / jsdelivr 双源）。 */
+    /** cls 方向模型双源（HF 镜像 / GitHub jsdelivr，SHA 一致）。 */
     private const val CLS_HF_BASE =
         "https://hf-mirror.com/xberg-io/paddleocr-onnx-models/resolve/main"
     private const val CLS_JSDELIVR_BASE =
-        "https://cdn.jsdelivr.net/gh/xberg-io/paddleocr-onnx-models@main"
+        "https://cdn.jsdelivr.net/gh/sakullla/cropmark@main/src-tauri/models"
 
     /** 逐文件规格（大小 / SHA-256），来源 PaddleOCR 官方 / RapidAI 镜像（Apache-2.0）。 */
     private data class Spec(val fileName: String, val sizeBytes: Long, val sha256: String)
@@ -118,7 +118,7 @@ object OcrModelStore {
 
     /**
      * 确保模型已就绪：全部文件存在且大小/SHA-256 符合即返回；否则逐个从
-     * CNB → GitHub 下载（断点续传，校验 SHA-256，失败换下一个源）。
+     * ModelScope → HF 镜像下载（校验 SHA-256，失败换下一个源）。
      * 阻塞调用（约 31MB），应在后台线程执行。
      */
     fun ensureInstalled(context: Context): Entry {
@@ -178,8 +178,8 @@ object OcrModelStore {
             else -> {
                 val path = if (spec.fileName == DET_FILE) "det" else "rec"
                 listOf(
-                    "$HF_MIRROR_BASE/$path/${spec.fileName}",
-                    "$JSDELIVR_BASE/$path/${spec.fileName}",
+                    "$MODELSCOPE_BASE/$path/${spec.fileName}",
+                    "$HF_MIRROR_BASE/${spec.fileName}",
                 )
             }
         }
@@ -263,7 +263,7 @@ object OcrModelStore {
                 val tag = when (spec.fileName) {
                     CHARS_FILE -> "字典"
                     CLS_FILE -> "方向模型"
-                    else -> if (index == 0) "HF镜像" else "jsdelivr"
+                    else -> if (index == 0) "ModelScope" else "HF镜像"
                 }
                 "$tag · ${spec.fileName}" to url
             }

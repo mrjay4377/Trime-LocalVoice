@@ -118,6 +118,9 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
 
     private var composingText: String = ""
 
+    /** 输入视图曾收起（切 App / 离开输入框）的标记，用于识别「重入文本窗」。 */
+    private var inputViewWasHidden = false
+
     private var cursorUpdateIndex = 0
 
     private val recreateInputViewPrefs: Array<PreferenceDelegate<*>> = arrayOf(
@@ -381,7 +384,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
 
     private fun replaceCandidateView(scope: ThemeScope): CandidatesView {
         val newCandidatesView = CandidatesView(this, rime, scope)
-        contentView.removeView(candidatesView)
+        candidatesView?.let { contentView.removeView(it) }
         contentView.addView(newCandidatesView)
         inputDeviceManager.setCandidatesView(newCandidatesView)
         candidatesView = newCandidatesView
@@ -712,6 +715,18 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         postRimeJob {
             updateRimeOption(this)
         }
+        // 重入文本窗（从其他 App / OCR 页面回来、切到新输入框、键盘视图曾收起）时，
+        // 重载一次输入视图：与用户手动「换一次键盘样式」走同一条 replaceInputViews，
+        // 一并清掉 OcrCard / AutoTranslateBar 残留接管与失效的 InputConnection，
+        // 修复「候选不能上屏」。同一输入框内打字导致的 restarting 不重建，避免卡顿。
+        val scope = themeScope
+        val reentered = !restarting || inputViewWasHidden
+        inputViewWasHidden = false
+        if (reentered) {
+            OcrCard.deactivate()
+            AutoTranslateBar.detach()
+            if (scope != null) replaceInputViews(scope)
+        }
         val (useVirtualKeyboard, useCandidatesView) =
             inputDeviceManager.evaluateOnStartInputView(attribute, this)
         if (useVirtualKeyboard) {
@@ -759,6 +774,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        inputViewWasHidden = true
         VoiceLifecycle.onKeyboardHidden(this)
         decorLocationUpdated = false
         inputView?.dismissCandidateActionMenu()
